@@ -2,15 +2,18 @@
 amortization, call/put options (yield-to-worst) and XIRR."""
 from datetime import date
 
+import numpy as np
+
 import pytest
 
 from bondpricer.bizdays import get_calendar
 from bondpricer.daycount import DayCount, contains_feb29, year_fraction
+from bondpricer import batch
 from bondpricer.engine import price_book
 from bondpricer.instruments import FixedRateBond, TermSheetError
 from bondpricer.marketdata import parse_market
 from bondpricer.pricing import (PricingError, build_cashflows, clean_price, dirty_price,
-                                risk_measures, yield_from_clean)
+                                risk_measures, xirr, yield_from_clean)
 from conftest import cfs_for, make_bond
 
 
@@ -227,3 +230,48 @@ def test_invalid_option_schedules_rejected(sched):
         _opt_bond(call_schedule=sched)
     with pytest.raises(TermSheetError):
         _opt_bond(call_schedule=(), put_schedule=sched)
+
+
+# ------------------------------------------------------------ XIRR
+def test_xirr_one_year_zero_closed_form():
+    b = make_bond(issue_date=date(2026, 1, 1), maturity_date=date(2027, 12, 7), coupon_rate=0.0,
+                  frequency=1, calendar="NONE", day_count=DayCount.ACT_365F)
+    cfs = cfs_for(b, SETTLE)                       # exactly 365 days to the single payment
+    assert cfs.times == (1.0,)
+    assert xirr(cfs, 92.0) == pytest.approx(100.0 / 92.0 - 1.0, abs=1e-12)
+
+
+def test_xirr_reprices_and_tracks_annual_ytm(random_book):
+    for _, cfs in random_book[:120]:
+        d = dirty_price(cfs, 0.08)
+        r = xirr(cfs, d)
+        assert sum(a * (1 + r) ** -t for a, t in zip(cfs.amounts, cfs.times)) == pytest.approx(d, abs=1e-9)
+    # annual bond, unadjusted dates, settled on a coupon date: XIRR ~ ICMA yield
+    # (they differ only through 366-day leap years)
+    b = make_bond(issue_date=date(2025, 12, 7), maturity_date=date(2031, 12, 7), frequency=1,
+                  calendar="NONE", day_count=DayCount.ACT_ACT_ICMA)
+    cfs = cfs_for(b, SETTLE)
+    assert abs(xirr(cfs, dirty_price(cfs, 0.08)) - 0.08) < 2e-4
+
+
+def test_xirr_of_semiannual_bond_is_the_effective_annual_rate():
+    b = make_bond(issue_date=date(2026, 6, 7), maturity_date=date(2029, 12, 7), frequency=2,
+                  calendar="NONE", day_count=DayCount.ACT_ACT_ICMA)
+    cfs = cfs_for(b, SETTLE)
+    assert xirr(cfs, dirty_price(cfs, 0.08)) == pytest.approx(1.04 ** 2 - 1, abs=3e-4)
+
+
+def test_xirr_vector_matches_scalar(random_book):
+    flat = batch.FlatBook.from_cashflow_sets([c for _, c in random_book])
+    dirty = batch.dirty_from_yield(flat, np.full(flat.n, 0.075))
+    xr, conv, _ = batch.xirr(flat, dirty)
+    assert conv.all()
+    ref = np.array([xirr(c, d) for (_, c), d in zip(random_book, dirty)])
+    assert np.max(np.abs(xr - ref)) <= 1e-9
+
+
+@pytest.mark.parametrize("vectorized", [True, False])
+def test_engine_reports_xirr(vectorized):
+    b = _settle_zero(_opt_bond(call_schedule=()))
+    r = price_book([b], _market([{"bond_id": "C", "clean_price": 101.0}]), vectorized=vectorized).rows[0]
+    assert r["xirr_pct"] == pytest.approx(xirr(cfs_for(b, SETTLE), r["dirty_price"]) * 100, abs=1e-8)

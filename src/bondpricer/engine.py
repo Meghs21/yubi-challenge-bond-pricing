@@ -33,7 +33,7 @@ from .elasticity import DemandError, clear_auction, demand_schedule, fit_demand
 from .instruments import FixedRateBond, TermSheetError
 from .marketdata import MarketData, Quote
 from .pricing import (CashflowSet, PricingError, build_cashflows, curve_dirty_price,
-                      dirty_price, risk_measures, yield_from_dirty, z_spread)
+                      dirty_price, risk_measures, xirr, yield_from_dirty, z_spread)
 
 MATURITY, CALL, PUT = "maturity", "call", "put"
 RISK_KEYS = ("macaulay_duration", "modified_duration", "convexity", "dv01", "yield_elasticity")
@@ -186,9 +186,11 @@ def _solve_vectorized(work, scen, curve, timer) -> dict:
     risk_s = batch.risk(book, np.where(conv_s, y_s, 0.05))
     fair_all = batch.dirty_from_curve(book, curve)
     zs_all, zconv_all, _ = batch.z_spreads(book, curve, np.where(np.isfinite(target), target, 1.0))
-    timer.lap("risk_curve_zspread", t0)
+    xr, xconv, _ = batch.xirr(book, np.where(np.isfinite(dirty), dirty, 1.0), n_first=n)
+    timer.lap("risk_curve_zspread_xirr", t0)
     return {"dirty": dirty, "y_s": y_s, "conv_s": conv_s, "risk_s": risk_s,
-            "fair": fair_all[:n], "zs": np.where(zconv_all[:n], zs_all[:n], np.nan)}
+            "fair": fair_all[:n], "zs": np.where(zconv_all[:n], zs_all[:n], np.nan),
+            "xirr": np.where(xconv, xr, np.nan)}
 
 
 def _solve_scalar(work, scen, curve, timer) -> dict:
@@ -224,14 +226,18 @@ def _solve_scalar(work, scen, curve, timer) -> dict:
 
     fair = np.array([curve_dirty_price(w[2], curve) for w in work])
     zs = np.full(n, np.nan)
+    xr = np.full(n, np.nan)
     for i, (_q, _b, cfs) in enumerate(work):
         if math.isfinite(dirty[i]) and dirty[i] > 0:
-            try:
-                zs[i] = z_spread(cfs, curve, float(dirty[i]))
-            except PricingError:
-                pass
+            for arr, fn in ((zs, lambda: z_spread(cfs, curve, float(dirty[i]))),
+                            (xr, lambda: xirr(cfs, float(dirty[i])))):
+                try:
+                    arr[i] = fn()
+                except PricingError:
+                    pass
     timer.lap("scalar_analytics", t0)
-    return {"dirty": dirty, "y_s": y_s, "conv_s": conv_s, "risk_s": risk_s, "fair": fair, "zs": zs}
+    return {"dirty": dirty, "y_s": y_s, "conv_s": conv_s, "risk_s": risk_s, "fair": fair, "zs": zs,
+            "xirr": xr}
 
 
 # ----------------------------------------------------------------- assembly
@@ -274,6 +280,7 @@ def _assemble(work, scen, res, curve, errors) -> list[dict]:
             "factor": cfs.factor,
             "ytm_pct": y * 100.0,
             "ytw_pct": float(y_s[w]) * 100.0,
+            "xirr_pct": float(res["xirr"][i]) * 100.0 if math.isfinite(res["xirr"][i]) else None,
             "workout_type": scen[w].kind,
             "workout_date": scen[w].date.isoformat(),
             "best_put_yield_pct": None if bp is None else float(y_s[bp]) * 100.0,

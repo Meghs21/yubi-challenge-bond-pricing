@@ -216,3 +216,28 @@ def z_spread(cfs: CashflowSet, curve: DiscountCurve, dirty: float) -> float:
         return solve_decreasing(g, dirty, SPREAD_MIN, SPREAD_MAX, dg=dg, x0=0.0, ftol=PRICE_TOL)
     except SolverError as exc:
         raise PricingError(f"{cfs.bond_id}: z-spread not solvable ({exc})") from None
+
+
+def xirr(cfs: CashflowSet, dirty: float) -> float:
+    """Annual effective yield on actual (adjusted) payment dates, ACT/365:
+    solves sum CF_i * (1 + r) ** -t_i = dirty, t_i = days(settle, pay_i) / 365.
+    This is the XIRR measure (Excel XIRR, and the yield SEBI asks issuers to quote)."""
+    if not dirty > 0:
+        raise PricingError(f"{cfs.bond_id}: dirty price must be positive, got {dirty}")
+
+    def g(r: float) -> float:
+        total = 0.0
+        for a, t in zip(cfs.amounts, cfs.times):
+            total += a * (1.0 + r) ** (-t)
+        return total
+
+    def dg(r: float) -> float:
+        total = 0.0
+        for a, t in zip(cfs.amounts, cfs.times):
+            total += -t * a * (1.0 + r) ** (-t - 1.0)
+        return total
+
+    try:
+        return solve_decreasing(g, dirty, YIELD_MIN, YIELD_MAX, dg=dg, x0=0.05, ftol=PRICE_TOL)
+    except SolverError as exc:
+        raise PricingError(f"{cfs.bond_id}: XIRR not solvable ({exc})") from None

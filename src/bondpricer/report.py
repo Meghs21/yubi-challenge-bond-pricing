@@ -9,7 +9,7 @@ from .engine import EngineResult
 
 ROUND = 8
 COLUMNS = ("bond_id", "settlement_date", "quote_type", "clean_price", "dirty_price",
-           "accrued_interest", "factor", "ytm_pct", "ytw_pct", "workout_type", "workout_date",
+           "accrued_interest", "factor", "ytm_pct", "ytw_pct", "xirr_pct", "workout_type", "workout_date",
            "best_put_yield_pct", "best_put_date", "macaulay_duration", "modified_duration", "convexity",
            "dv01", "yield_elasticity", "curve_fair_clean", "rich_cheap", "z_spread_bps",
            "benchmark_spread_bps", "years_to_maturity", "next_coupon_date", "ex_coupon")

@@ -154,6 +154,17 @@ def yields_from_dirty(book: FlatBook, dirty: np.ndarray, x0: float | None = None
                                  dirty, YIELD_MIN, YIELD_MAX, seed)
 
 
+def xirr(book: FlatBook, dirty: np.ndarray, n_first: int | None = None):
+    """Vectorized XIRR: the yield kernel with exponent = ACT/365 time to the
+    actual payment date and annual compounding. ``n_first`` restricts the solve
+    to bonds 0..n_first-1 (cashflows are stored bond-contiguously)."""
+    n = book.n if n_first is None else n_first
+    m = int(np.searchsorted(book.idx, n))
+    sub = FlatBook(idx=book.idx[:m], amount=book.amount[:m], exponent=book.time[:m],
+                   time=book.time[:m], freq=np.ones(n), accrued=book.accrued[:n], n=n)
+    return yields_from_dirty(sub, np.asarray(dirty, dtype=float)[:n])
+
+
 def z_spreads(book: FlatBook, curve: DiscountCurve, dirty: np.ndarray):
     base_pv = book.amount * curve.df(book.time)
     return _solve_decreasing_vec(lambda s, sel=None: _spread_price_and_slope(book, base_pv, s, sel),
