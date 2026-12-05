@@ -40,7 +40,7 @@ class CashflowSet:
     bond_id: str
     frequency: int
     settlement: date
-    maturity: date
+    maturity: date                   # final redemption date of THIS scenario (maturity or exercise)
     amounts: tuple[float, ...]       # per 100 face, future cashflows only
     exponents: tuple[float, ...]     # discount periods from settlement (yield basis)
     times: tuple[float, ...]         # ACT/365F years settlement -> payment date (curve basis)
@@ -55,7 +55,13 @@ class CashflowSet:
         return (self.maturity - self.settlement).days / 365.0
 
 
-def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar) -> CashflowSet:
+def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar, *,
+                    workout: date | None = None, workout_price: float | None = None) -> CashflowSet:
+    """Future cashflows per 100 original face.
+
+    With ``workout`` (a call/put exercise date), the bond is assumed redeemed on
+    that coupon date at ``workout_price`` per 100 of outstanding notional.
+    """
     if settlement < bond.issue_date:
         raise PricingError(f"{bond.bond_id}: settlement {settlement} before issue {bond.issue_date}")
     if settlement >= bond.maturity_date:
@@ -91,22 +97,33 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
 
     amounts, exps, times, pays = [], [], [], []
     last = len(sched) - 1
+    end_date, end_price = bond.maturity_date, bond.redemption
+    if workout is not None:
+        if workout_price is None or not (math.isfinite(workout_price) and workout_price > 0):
+            raise PricingError(f"{bond.bond_id}: invalid exercise price {workout_price}")
+        last = next((i for i, p in enumerate(sched) if p.accrual_end == workout), None)
+        if last is None or workout <= settlement:
+            raise PricingError(f"{bond.bond_id}: exercise date {workout} is not a future coupon date")
+        end_date, end_price = workout, workout_price
     for j, p in enumerate(sched[k:]):
         out = bond.outstanding(p.accrual_start)
         amt = coupon(p) * out / 100.0
         if j == 0 and ex:
             amt = 0.0            # coupon goes to the record-date holder; principal still flows
-        amt += amort.get(p.accrual_end, 0.0)
+        scheduled = amort.get(p.accrual_end, 0.0)
+        amt += scheduled
         if k + j == last:
-            amt += out * bond.redemption / 100.0
+            amt += (out - scheduled) * end_price / 100.0
         if amt == 0.0:
             continue
         amounts.append(amt)
         exps.append(w + j)
         times.append(max(0.0, (p.payment_date - settlement).days / 365.0))
         pays.append(p.payment_date)
+        if k + j == last:
+            break
 
-    return CashflowSet(bond.bond_id, bond.frequency, settlement, bond.maturity_date,
+    return CashflowSet(bond.bond_id, bond.frequency, settlement, end_date,
                        tuple(amounts), tuple(exps), tuple(times), tuple(pays),
                        accrued, ex, cur, bond.outstanding(settlement) / 100.0)
 

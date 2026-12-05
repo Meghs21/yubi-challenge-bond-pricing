@@ -4,9 +4,13 @@ from datetime import date
 
 import pytest
 
+from bondpricer.bizdays import get_calendar
 from bondpricer.daycount import DayCount, contains_feb29, year_fraction
+from bondpricer.engine import price_book
 from bondpricer.instruments import FixedRateBond, TermSheetError
-from bondpricer.pricing import clean_price, dirty_price, risk_measures, yield_from_clean
+from bondpricer.marketdata import parse_market
+from bondpricer.pricing import (PricingError, build_cashflows, clean_price, dirty_price,
+                                risk_measures, yield_from_clean)
 from conftest import cfs_for, make_bond
 
 
@@ -126,3 +130,100 @@ def test_amortization_csv_parsing():
     for bad in ("2027-06-30:25", "2027-06-30=abc", "2027-13-30=25"):
         with pytest.raises(TermSheetError):
             FixedRateBond.from_mapping({**row, "amortization": bad})
+
+
+# ------------------------------------------------------------ call / put options
+SETTLE = date(2026, 12, 7)
+
+
+def _opt_bond(bond_id="C", **kw):
+    base = dict(bond_id=bond_id, issue_date=date(2024, 6, 30), maturity_date=date(2034, 6, 30),
+                frequency=1, coupon_rate=0.10, calendar="NONE",
+                call_schedule=((date(2028, 6, 30), 101.0), (date(2030, 6, 30), 100.0)))
+    base.update(kw)
+    return make_bond(**base)
+
+
+def _market(quotes):
+    return parse_market({"valuation_date": SETTLE.isoformat(),
+                         "curve": [{"tenor_years": t, "par_yield_pct": 7.0} for t in (1, 2, 5, 10, 20)],
+                         "quotes": quotes})[0]
+
+
+def _settle_zero(b):
+    return make_bond(**{**{f: getattr(b, f) for f in b.__dataclass_fields__}, "settlement_days": 0})
+
+
+def test_workout_cashflows_by_hand():
+    b = _opt_bond()
+    cfs = build_cashflows(b, SETTLE, get_calendar("NONE"), workout=date(2028, 6, 30), workout_price=101.0)
+    assert cfs.amounts == pytest.approx((10.0, 10.0 + 101.0))
+    assert cfs.maturity == date(2028, 6, 30)
+    with pytest.raises(PricingError):
+        build_cashflows(b, SETTLE, get_calendar("NONE"), workout=date(2028, 7, 30), workout_price=100.0)
+    with pytest.raises(PricingError):
+        build_cashflows(b, SETTLE, get_calendar("NONE"), workout=date(2026, 6, 30), workout_price=100.0)
+
+
+def test_workout_with_amortization_redeems_remainder_at_call_price():
+    b = _opt_bond(amortization=((date(2028, 6, 30), 40.0),))
+    cfs = build_cashflows(b, SETTLE, get_calendar("NONE"), workout=date(2028, 6, 30), workout_price=102.0)
+    assert cfs.amounts[-1] == pytest.approx(10.0 + 40.0 + 60.0 * 1.02)
+
+
+@pytest.mark.parametrize("vectorized", [True, False])
+def test_premium_callable_yield_to_worst_is_a_call(vectorized):
+    b = _settle_zero(_opt_bond())
+    res = price_book([b], _market([{"bond_id": "C", "clean_price": 112.0}]), vectorized=vectorized)
+    r = res.rows[0]
+    assert r["workout_type"] == "call" and r["ytw_pct"] < r["ytm_pct"]
+    # YTW is the minimum over all scenarios, recomputed independently
+    cal = get_calendar("NONE")
+    ys = [yield_from_clean(build_cashflows(b, SETTLE, cal), 112.0)]
+    for d, px in b.call_schedule:
+        ys.append(yield_from_clean(build_cashflows(b, SETTLE, cal, workout=d, workout_price=px), 112.0))
+    assert r["ytw_pct"] == pytest.approx(min(ys) * 100, abs=1e-8)
+    assert r["workout_date"] == ["2034-06-30", "2028-06-30", "2030-06-30"][ys.index(min(ys))]
+
+
+def test_discount_callable_works_out_to_maturity():
+    b = _settle_zero(_opt_bond())
+    r = price_book([b], _market([{"bond_id": "C", "clean_price": 85.0}])).rows[0]
+    assert r["workout_type"] == "maturity" and r["ytw_pct"] == pytest.approx(r["ytm_pct"])
+
+
+def test_yield_quote_on_callable_prices_to_worst():
+    b = _settle_zero(_opt_bond())
+    r = price_book([b], _market([{"bond_id": "C", "yield_pct": 6.0}])).rows[0]
+    plain = cfs_for(_settle_zero(_opt_bond(call_schedule=())), SETTLE)
+    assert r["dirty_price"] < dirty_price(plain, 0.06)           # call caps the price
+    assert r["ytw_pct"] == pytest.approx(6.0, abs=1e-8)           # quoted yield is the worst yield
+
+
+def test_put_gives_investor_a_better_yield_on_a_discount_bond():
+    b = _settle_zero(_opt_bond(call_schedule=(), put_schedule=((date(2029, 6, 30), 100.0),)))
+    r = price_book([b], _market([{"bond_id": "C", "clean_price": 85.0}])).rows[0]
+    assert r["best_put_date"] == "2029-06-30" and r["best_put_yield_pct"] > r["ytm_pct"]
+    assert r["workout_type"] == "maturity"
+
+
+def test_option_free_bond_has_maturity_workout_and_no_put():
+    b = _settle_zero(_opt_bond(call_schedule=()))
+    r = price_book([b], _market([{"bond_id": "C", "clean_price": 99.0}])).rows[0]
+    assert (r["workout_type"], r["best_put_yield_pct"]) == ("maturity", None)
+    assert r["ytw_pct"] == r["ytm_pct"]
+
+
+def test_expired_call_dates_are_ignored():
+    b = _settle_zero(_opt_bond(call_schedule=((date(2025, 6, 30), 100.0),)))
+    r = price_book([b], _market([{"bond_id": "C", "clean_price": 112.0}])).rows[0]
+    assert r["workout_type"] == "maturity"
+
+
+@pytest.mark.parametrize("sched", [((date(2028, 7, 1), 100.0),), ((date(2028, 6, 30), -1.0),),
+                                   ((date(2034, 6, 30), 100.0),)])
+def test_invalid_option_schedules_rejected(sched):
+    with pytest.raises(TermSheetError):
+        _opt_bond(call_schedule=sched)
+    with pytest.raises(TermSheetError):
+        _opt_bond(call_schedule=(), put_schedule=sched)

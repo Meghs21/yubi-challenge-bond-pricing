@@ -3,16 +3,26 @@
 Pipeline (each stage isolates failures per bond):
 
   validate term sheets -> bootstrap curve -> settlement (T+n on bond calendar)
-  -> schedule & cashflows -> solve yield or price -> risk -> curve fair value
-  -> z-spread -> benchmark spread -> auction clearing & demand elasticity
+  -> redemption scenarios (maturity + every future call/put date)
+  -> solve all scenario yields in ONE vectorized pass -> yield-to-worst
+  -> risk (to the workout date) -> curve fair value -> z-spread
+  -> benchmark spread -> auction clearing & demand elasticity
+
+Embedded options are handled as *scenarios*: each exercise date is just
+another cashflow set (truncated at that date, redeemed at the exercise
+price), so a callable bond adds rows to the flat arrays instead of a Python
+loop. Yield-to-worst = min over {maturity, calls}; the best put yield =
+max over puts (the investor exercises when it pays).
 
 Accounting invariant: every quote ends up in exactly one of ``rows`` (priced)
 or ``errors`` (rejected with a reason).
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
+from datetime import date
 
 import numpy as np
 
@@ -22,8 +32,11 @@ from .curve import DiscountCurve
 from .elasticity import DemandError, clear_auction, demand_schedule, fit_demand
 from .instruments import FixedRateBond, TermSheetError
 from .marketdata import MarketData, Quote
-from .pricing import (CashflowSet, PricingError, build_cashflows, dirty_price,
-                      risk_measures, yield_from_dirty, z_spread)
+from .pricing import (CashflowSet, PricingError, build_cashflows, curve_dirty_price,
+                      dirty_price, risk_measures, yield_from_dirty, z_spread)
+
+MATURITY, CALL, PUT = "maturity", "call", "put"
+RISK_KEYS = ("macaulay_duration", "modified_duration", "convexity", "dv01", "yield_elasticity")
 
 
 @dataclass
@@ -34,6 +47,14 @@ class EngineResult:
     curve: DiscountCurve
     timings_ms: dict[str, float] = field(default_factory=dict)
     n_quotes: int = 0  # quotes that reached the engine (each -> one row or one error)
+
+
+@dataclass(frozen=True)
+class Scenario:
+    work: int            # index into the work list (one per priced bond)
+    kind: str            # maturity | call | put
+    date: date
+    cfs: CashflowSet
 
 
 class _Timer:
@@ -73,9 +94,10 @@ def price_book(bonds: list[FixedRateBond], market: MarketData, *,
             calendars[name] = get_calendar(name, market.holidays.get(name, ()))
         return calendars[name]
 
-    # ---- stage 1: cashflows (per-bond, failure-isolated)
+    # ---- stage 1: cashflow scenarios (per-bond, failure-isolated)
     seen_quotes: set[str] = set()
     work: list[tuple[Quote, FixedRateBond, CashflowSet]] = []
+    extra: list[Scenario] = []
     for q in sorted(market.quotes, key=lambda q: q.bond_id):
         if q.bond_id in seen_quotes:
             errors.append(_err(q.bond_id, "quote", "duplicate quote (first kept)"))
@@ -92,12 +114,23 @@ def price_book(bonds: list[FixedRateBond], market: MarketData, *,
         except (PricingError, TermSheetError, ValueError) as exc:
             errors.append(_err(q.bond_id, "cashflows", str(exc)))
             continue
+        i = len(work)
         work.append((q, bond, cfs))
+        for kind, sched in ((CALL, bond.call_schedule), (PUT, bond.put_schedule)):
+            for d, px in sched:
+                if d > settle:
+                    extra.append(Scenario(i, kind, d, build_cashflows(bond, settle, cal,
+                                                                      workout=d, workout_price=px)))
+    # base (maturity) scenario of work item i is scenario i; option scenarios follow
+    scen = [Scenario(i, MATURITY, w[2].maturity, w[2]) for i, w in enumerate(work)] + extra
     t0 = timer.lap("schedules_cashflows", t0)
 
-    # ---- stage 2: price <-> yield, risk, curve analytics
-    rows = (_analytics_vectorized if vectorized else _analytics_scalar)(work, curve, errors, timer)
+    # ---- stage 2: price <-> yield for every scenario, risk, curve analytics
+    solve = _solve_vectorized if vectorized else _solve_scalar
+    res = solve(work, scen, curve, timer)
     t0 = time.perf_counter()
+    rows = _assemble(work, scen, res, curve, errors)
+    t0 = timer.lap("report_rows", t0)
 
     # ---- stage 3: auctions / demand elasticity
     auctions = []
@@ -108,99 +141,152 @@ def price_book(bonds: list[FixedRateBond], market: MarketData, *,
     return EngineResult(rows, errors, auctions, curve, timer.out, len(market.quotes))
 
 
-def _row(q: Quote, cfs: CashflowSet, curve: DiscountCurve, dirty: float, y: float,
-         rk: dict, fair_dirty: float, zs: float | None) -> dict:
-    bench = curve.par_yield_at(cfs.years_to_maturity)
-    fair_clean = fair_dirty - cfs.accrued
-    clean = dirty - cfs.accrued
-    return {
-        "bond_id": q.bond_id,
-        "settlement_date": cfs.settlement.isoformat(),
-        "quote_type": "price" if q.clean_price is not None else "yield",
-        "clean_price": clean,
-        "dirty_price": dirty,
-        "accrued_interest": cfs.accrued,
-        "ytm_pct": y * 100.0,
-        "macaulay_duration": rk["macaulay_duration"],
-        "modified_duration": rk["modified_duration"],
-        "convexity": rk["convexity"],
-        "dv01": rk["dv01"],
-        "yield_elasticity": rk["yield_elasticity"],
-        "curve_fair_clean": fair_clean,
-        "rich_cheap": clean - fair_clean,
-        "z_spread_bps": None if zs is None else zs * 1e4,
-        "benchmark_spread_bps": (y - bench) * 1e4,
-        "years_to_maturity": cfs.years_to_maturity,
-        "next_coupon_date": cfs.current_period.payment_date.isoformat(),
-        "ex_coupon": cfs.ex_coupon,
-    }
+# ----------------------------------------------------------------- solving
+def _quoted_yields(work) -> tuple[np.ndarray, np.ndarray]:
+    is_price = np.array([w[0].clean_price is not None for w in work], dtype=bool)
+    y = np.array([w[0].yield_ if w[0].yield_ is not None else np.nan for w in work])
+    return is_price, y
 
 
-def _analytics_vectorized(work, curve, errors, timer) -> list[dict]:
+def _worst_price(scen, n: int, scen_dirty: np.ndarray) -> np.ndarray:
+    """Price to worst: the issuer calls when that minimises the bond's value."""
+    out = scen_dirty[:n].copy()
+    for s in range(n, len(scen)):
+        if scen[s].kind == CALL:
+            out[scen[s].work] = min(out[scen[s].work], scen_dirty[s])
+    return out
+
+
+def _solve_vectorized(work, scen, curve, timer) -> dict:
     t0 = time.perf_counter()
-    if not work:
-        return []
-    book = batch.FlatBook.from_cashflow_sets([w[2] for w in work])
+    n = len(work)
+    if n == 0:
+        return {}
+    book = batch.FlatBook.from_cashflow_sets([s.cfs for s in scen])
+    owner = np.array([s.work for s in scen], dtype=np.int64)
     t0 = timer.lap("flatten", t0)
 
-    n = book.n
-    is_price = np.array([w[0].clean_price is not None for w in work])
-    y = np.array([w[0].yield_ if w[0].yield_ is not None else np.nan for w in work])
-    target = np.array([(w[0].clean_price + w[2].accrued) if w[0].clean_price is not None else np.nan
-                       for w in work])
-    ok = np.ones(n, dtype=bool)
-    if is_price.any():
-        solved, conv, feas = batch.yields_from_dirty(book, np.where(is_price, target, 1.0))
-        y = np.where(is_price, solved, y)
-        ok &= ~is_price | conv
-    dirty = np.where(is_price, target, batch.dirty_from_yield(book, np.where(is_price, 0.0, y)))
-    ok &= np.isfinite(dirty) & (dirty > 0)
+    is_price, yq = _quoted_yields(work)
+    accrued = book.accrued[:n]
+    dirty = np.full(n, np.nan)
+    clean_q = np.array([w[0].clean_price if w[0].clean_price is not None else np.nan for w in work])
+    dirty = clean_q + accrued
+    at_quote = np.full(len(scen), np.nan)
+    if (~is_price).any():
+        at_quote = batch.dirty_from_yield(book, np.nan_to_num(yq[owner], nan=0.05))
+        dirty = np.where(is_price, dirty, _worst_price(scen, n, at_quote))
+    target = dirty[owner]
+    y_s, conv_s, _ = batch.yields_from_dirty(book, np.where(np.isfinite(target), target, 1.0))
+    conv_s &= np.isfinite(target)
+    # a yield quote whose maturity scenario is the worst case is reported exactly as quoted
+    exact = ~is_price & conv_s[:n] & (dirty == at_quote[:n])
+    y_s[:n] = np.where(exact, yq, y_s[:n])
     t0 = timer.lap("yield_solve", t0)
 
-    y_safe = np.where(ok, y, 0.05)
-    rk = batch.risk(book, y_safe)
-    fair = batch.dirty_from_curve(book, curve)
-    zs, zconv, _ = batch.z_spreads(book, curve, np.where(ok, dirty, 1.0))
-    t0 = timer.lap("risk_curve_zspread", t0)
-
-    rows = []
-    for i, (q, _bond, cfs) in enumerate(work):
-        if not ok[i]:
-            errors.append(_err(q.bond_id, "yield",
-                               "quoted price implies a yield outside [-50%, 500%] or is not solvable"))
-            continue
-        rki = {k: float(v[i]) for k, v in rk.items()}
-        rows.append(_row(q, cfs, curve, float(dirty[i]), float(y[i]), rki, float(fair[i]),
-                         float(zs[i]) if zconv[i] else None))
-    timer.lap("report_rows", t0)
-    return rows
+    risk_s = batch.risk(book, np.where(conv_s, y_s, 0.05))
+    fair_all = batch.dirty_from_curve(book, curve)
+    zs_all, zconv_all, _ = batch.z_spreads(book, curve, np.where(np.isfinite(target), target, 1.0))
+    timer.lap("risk_curve_zspread", t0)
+    return {"dirty": dirty, "y_s": y_s, "conv_s": conv_s, "risk_s": risk_s,
+            "fair": fair_all[:n], "zs": np.where(zconv_all[:n], zs_all[:n], np.nan)}
 
 
-def _analytics_scalar(work, curve, errors, timer) -> list[dict]:
+def _solve_scalar(work, scen, curve, timer) -> dict:
     t0 = time.perf_counter()
+    n, m = len(work), len(scen)
+    is_price, yq = _quoted_yields(work)
+    dirty = np.full(n, np.nan)
+    at_quote = np.full(m, np.nan)
+    for s, sc in enumerate(scen):
+        if not is_price[sc.work]:
+            at_quote[s] = dirty_price(sc.cfs, float(yq[sc.work]))
+    for i, (q, _b, cfs) in enumerate(work):
+        dirty[i] = q.clean_price + cfs.accrued if is_price[i] else at_quote[i]
+    if m > n:
+        dirty = np.where(is_price, dirty, _worst_price(scen, n, at_quote))
+
+    y_s = np.full(m, np.nan)
+    conv_s = np.zeros(m, dtype=bool)
+    risk_s = {k: np.full(m, np.nan) for k in RISK_KEYS}
+    for s, sc in enumerate(scen):
+        d = float(dirty[sc.work])
+        if s < n and not is_price[s] and d == at_quote[s]:
+            y = float(yq[s])
+        else:
+            try:
+                y = yield_from_dirty(sc.cfs, d)
+            except PricingError:
+                continue
+        y_s[s], conv_s[s] = y, True
+        rm = risk_measures(sc.cfs, y)
+        for k in RISK_KEYS:
+            risk_s[k][s] = getattr(rm, k)
+
+    fair = np.array([curve_dirty_price(w[2], curve) for w in work])
+    zs = np.full(n, np.nan)
+    for i, (_q, _b, cfs) in enumerate(work):
+        if math.isfinite(dirty[i]) and dirty[i] > 0:
+            try:
+                zs[i] = z_spread(cfs, curve, float(dirty[i]))
+            except PricingError:
+                pass
+    timer.lap("scalar_analytics", t0)
+    return {"dirty": dirty, "y_s": y_s, "conv_s": conv_s, "risk_s": risk_s, "fair": fair, "zs": zs}
+
+
+# ----------------------------------------------------------------- assembly
+def _assemble(work, scen, res, curve, errors) -> list[dict]:
+    n = len(work)
+    if n == 0:
+        return []
+    y_s, conv_s = res["y_s"], res["conv_s"]
+    workout = list(range(n))                 # scenario index of the worst case per bond
+    best_put: list[int | None] = [None] * n
+    for s in range(n, len(scen)):
+        sc, i = scen[s], scen[s].work
+        if not conv_s[s]:
+            continue
+        if sc.kind == CALL and (not conv_s[workout[i]] or y_s[s] < y_s[workout[i]]):
+            workout[i] = s
+        if sc.kind == PUT and (best_put[i] is None or y_s[s] > y_s[best_put[i]]):
+            best_put[i] = s
+
     rows = []
-    for q, _bond, cfs in work:
-        try:
-            if q.clean_price is not None:
-                dirty = q.clean_price + cfs.accrued
-                y = yield_from_dirty(cfs, dirty)
-            else:
-                y = q.yield_
-                dirty = dirty_price(cfs, y)
-            rm = risk_measures(cfs, y)
-        except PricingError:
+    for i, (q, bond, cfs) in enumerate(work):
+        d = float(res["dirty"][i])
+        if not (conv_s[i] and math.isfinite(d) and d > 0):
             errors.append(_err(q.bond_id, "yield",
                                "quoted price implies a yield outside [-50%, 500%] or is not solvable"))
             continue
-        fair = float((np.asarray([a for a in cfs.amounts]) * curve.df(list(cfs.times))).sum())
-        try:
-            zs = z_spread(cfs, curve, dirty)
-        except PricingError:
-            zs = None
-        rk = {"macaulay_duration": rm.macaulay_duration, "modified_duration": rm.modified_duration,
-              "convexity": rm.convexity, "dv01": rm.dv01, "yield_elasticity": rm.yield_elasticity}
-        rows.append(_row(q, cfs, curve, dirty, y, rk, fair, zs))
-    timer.lap("scalar_analytics", t0)
+        y = float(y_s[i])
+        w, bp = workout[i], best_put[i]
+        rk = {k: float(res["risk_s"][k][w]) for k in RISK_KEYS}
+        fair_clean = float(res["fair"][i]) - cfs.accrued
+        zs = float(res["zs"][i])
+        clean = d - cfs.accrued
+        rows.append({
+            "bond_id": q.bond_id,
+            "settlement_date": cfs.settlement.isoformat(),
+            "quote_type": "price" if q.clean_price is not None else "yield",
+            "clean_price": clean,
+            "dirty_price": d,
+            "accrued_interest": cfs.accrued,
+            "factor": cfs.factor,
+            "ytm_pct": y * 100.0,
+            "ytw_pct": float(y_s[w]) * 100.0,
+            "workout_type": scen[w].kind,
+            "workout_date": scen[w].date.isoformat(),
+            "best_put_yield_pct": None if bp is None else float(y_s[bp]) * 100.0,
+            "best_put_date": None if bp is None else scen[bp].date.isoformat(),
+            **rk,
+            "curve_fair_clean": fair_clean,
+            "rich_cheap": clean - fair_clean,
+            "z_spread_bps": zs * 1e4 if math.isfinite(zs) else None,
+            "benchmark_spread_bps": (y - curve.par_yield_at(cfs.years_to_maturity)) * 1e4,
+            "years_to_maturity": cfs.years_to_maturity,
+            "next_coupon_date": cfs.current_period.payment_date.isoformat(),
+            "ex_coupon": cfs.ex_coupon,
+        })
     return rows
 
 

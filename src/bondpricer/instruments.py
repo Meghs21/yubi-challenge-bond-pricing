@@ -90,6 +90,10 @@ class FixedRateBond:
     # Partial redemptions at par: ((coupon date, % of ORIGINAL face), ...).
     # Coupons accrue on the outstanding notional; the rest redeems at maturity.
     amortization: Events = ()
+    # Bermudan options on listed coupon dates: ((date, price per 100 OUTSTANDING), ...).
+    # Calls belong to the issuer, puts to the investor.
+    call_schedule: Events = ()
+    put_schedule: Events = ()
 
     def __post_init__(self) -> None:
         if not self.bond_id or not str(self.bond_id).strip():
@@ -111,6 +115,8 @@ class FixedRateBond:
         self._check_events("amortization", self.amortization, 0.0, 100.0)
         if sum(p for _, p in self.amortization) >= 100.0 - 1e-9:
             raise TermSheetError(f"{self.bond_id}: amortization must leave principal to redeem at maturity")
+        self._check_events("call_schedule", self.call_schedule, 0.0, 1000.0)
+        self._check_events("put_schedule", self.put_schedule, 0.0, 1000.0)
 
     def _check_events(self, name: str, events: Events, lo: float, hi: float) -> None:
         prev = None
@@ -150,6 +156,8 @@ class FixedRateBond:
                 ex_coupon_days=_int("ex_coupon_days", row.get("ex_coupon_days") or 0),
                 coupon_basis=str(row.get("coupon_basis") or "fixed").strip().lower(),
                 amortization=_parse_events("amortization", row.get("amortization")),
+                call_schedule=_parse_events("call_schedule", row.get("call_schedule")),
+                put_schedule=_parse_events("put_schedule", row.get("put_schedule")),
             )
         except KeyError as exc:
             raise TermSheetError(f"missing column {exc.args[0]!r}") from None
