@@ -79,7 +79,7 @@ class DiscountCurve:
         rates: list[float] = []
         for inst in insts:
             T, c, f = inst.tenor_years, inst.par_yield, inst.frequency
-            if T <= 1.0 / f + 1e-12 and abs(T * f - round(T * f)) > 1e-9 or T < 1.0 / f:
+            if T < 1.0 / f - 1e-12:
                 # Money-market instrument: single payment, simple interest.
                 df_T = 1.0 / (1.0 + c * T)
                 if df_T <= 0:
