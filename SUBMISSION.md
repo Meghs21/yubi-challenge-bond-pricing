@@ -2,7 +2,7 @@
 **Candidate Name:** Meghna Mandawra
 **Institution & Roll Identifier:** VIT Chennai | 23BAI1196
 **GitHub Repository Link:** https://github.com/Meghs21/yubi-challenge-bond-pricing
-**Target Commit Hash:** `65f049daadf0a3500088ec89b561e5fca8dbd9a8` (code-complete commit; the next commit only records this hash)
+**Target Commit Hash:** `7991317a125a3d7adf0949a77163585de71890e3` (code-complete commit; the next commit only records this hash)
 
 ## 1. Problem Definition
 Price fixed-income instruments deterministically and at scale, including Indian corporate-debt structures: SEBI day count, actual-days coupons, amortization, calls and puts. Honour every term-sheet convention; produce prices, yields, risk and spreads; quantify price elasticity of demand. Bad inputs must never corrupt a batch.
