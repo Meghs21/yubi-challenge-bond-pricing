@@ -75,7 +75,7 @@ class HolidayCalendar:
         raise ValueError(f"calendar {self.name} has no business day near {d}")
 
     def adjust(self, d: date, bdc: BusinessDayConvention) -> date:
-        if bdc is BusinessDayConvention.UNADJUSTED:
+        if bdc is BusinessDayConvention.UNADJUSTED or self.is_business_day(d):
             return d
         if bdc is BusinessDayConvention.FOLLOWING:
             return self._roll(d, 1)

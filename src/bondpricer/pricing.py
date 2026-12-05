@@ -60,7 +60,7 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
         raise PricingError(f"{bond.bond_id}: settlement {settlement} on/after maturity {bond.maturity_date}")
 
     sched = generate_schedule(bond.issue_date, bond.maturity_date, bond.frequency,
-                              bond.bdc, cal, bond.eom)
+                              bond.bdc, cal, bond.eom, from_date=settlement)
     dc = bond.day_count
     k = next(i for i, p in enumerate(sched) if p.accrual_end > settlement)
     cur = sched[k]

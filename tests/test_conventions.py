@@ -129,3 +129,15 @@ def test_invalid_frequency(freq):
     with pytest.raises(ValueError):
         generate_schedule(date(2020, 1, 1), date(2025, 1, 1), freq, BDC.UNADJUSTED, get_calendar("NONE"))
 
+
+def test_truncated_schedule_equals_tail_of_full_schedule():
+    rng = random.Random(3)
+    cal = get_calendar("IN")
+    for _ in range(300):
+        issue = date(2000, 1, 1) + timedelta(days=rng.randint(0, 9000))
+        mat = issue + timedelta(days=rng.randint(40, 15000))
+        freq, eom = rng.choice([1, 2, 4, 12]), rng.random() < 0.5
+        cut = issue + timedelta(days=rng.randint(0, (mat - issue).days - 1))
+        full = generate_schedule(issue, mat, freq, BDC.MODIFIED_FOLLOWING, cal, eom)
+        tail = generate_schedule(issue, mat, freq, BDC.MODIFIED_FOLLOWING, cal, eom, from_date=cut)
+        assert tail == tuple(p for p in full if p.accrual_end > cut)
