@@ -173,7 +173,7 @@ def _solve_vectorized(work, scen, curve, timer) -> dict:
     if n == 0:
         return {}
     book = batch.FlatBook.from_cashflow_sets([s.cfs for s in scen])
-    owner = np.array([s.work for s in scen], dtype=np.int64)
+    owner = np.array([s.work for s in scen], dtype=np.intp)
     t0 = timer.lap("flatten", t0)
 
     is_price, yq = _quoted_yields(work)

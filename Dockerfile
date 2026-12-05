@@ -17,6 +17,10 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY tests ./tests
 COPY data ./data
+COPY web ./web
+
+# Web app (optional): docker run --rm -p 8000:8000 yubi-bond-pricer python -m bondpricer serve --host 0.0.0.0
+EXPOSE 8000
 
 # 1) invariant/unit/adversarial test suite  2) sample + adversarial pricing  3) benchmark
 CMD ["sh", "-c", "python -m pytest && python -m bondpricer demo --out /app/out"]

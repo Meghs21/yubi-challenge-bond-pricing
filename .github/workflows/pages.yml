@@ -1,0 +1,45 @@
+name: website
+
+# Publishes the web app to GitHub Pages. There is no server: the page loads this
+# repository's bondpricer package into Pyodide and prices in the visitor's browser.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.9"
+      - name: Install pinned dependencies
+        run: pip install --only-binary=:all: -r requirements.lock
+      - name: Web/API tests must pass before publishing
+        run: python -m pytest tests/test_web.py tests/test_report_html.py
+      - name: Build static site
+        run: PYTHONPATH=src python -m bondpricer site --out _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

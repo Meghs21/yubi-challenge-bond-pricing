@@ -8,12 +8,13 @@ valuation date or curve) do raise - there is nothing meaningful to price.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 from .curve import ParInstrument
 from .elasticity import Bid
@@ -55,15 +56,24 @@ def _err(bond_id: Any, stage: str, msg: str) -> dict:
     return {"bond_id": str(bond_id), "stage": stage, "error": msg}
 
 
-def load_bonds(path: str | Path) -> tuple[list[FixedRateBond], list[dict]]:
+def parse_bond_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[list[FixedRateBond], list[dict]]:
     bonds, errors = [], []
-    with open(path, newline="", encoding="utf-8") as fh:
-        for lineno, row in enumerate(csv.DictReader(fh), start=2):
-            try:
-                bonds.append(FixedRateBond.from_mapping(row))
-            except TermSheetError as exc:
-                errors.append(_err(row.get("bond_id") or f"<line {lineno}>", "term_sheet", str(exc)))
+    for lineno, row in enumerate(rows, start=2):
+        try:
+            bonds.append(FixedRateBond.from_mapping(row))
+        except TermSheetError as exc:
+            errors.append(_err(row.get("bond_id") or f"<line {lineno}>", "term_sheet", str(exc)))
     return bonds, errors
+
+
+def parse_bonds_csv(text: str) -> tuple[list[FixedRateBond], list[dict]]:
+    """Term sheets from CSV text (uploads, the web API). Same rules as ``load_bonds``."""
+    return parse_bond_rows(csv.DictReader(io.StringIO(text)))
+
+
+def load_bonds(path: str | Path) -> tuple[list[FixedRateBond], list[dict]]:
+    with open(path, newline="", encoding="utf-8") as fh:
+        return parse_bond_rows(csv.DictReader(fh))
 
 
 def parse_market(raw: dict) -> tuple[MarketData, list[dict]]:

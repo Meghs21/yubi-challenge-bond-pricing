@@ -22,7 +22,7 @@ from .pricing import (PRICE_TOL, SPREAD_MAX, SPREAD_MIN, YIELD_MAX, YIELD_MIN,
 
 @dataclass(frozen=True)
 class FlatBook:
-    idx: np.ndarray        # int64  [m]  bond index of each cashflow
+    idx: np.ndarray        # intp   [m]  bond index of each cashflow
     amount: np.ndarray     # float64[m]
     exponent: np.ndarray   # float64[m]
     time: np.ndarray       # float64[m]
@@ -32,13 +32,13 @@ class FlatBook:
 
     @classmethod
     def from_cashflow_sets(cls, sets: Sequence[CashflowSet]) -> "FlatBook":
-        counts = np.fromiter((len(s.amounts) for s in sets), dtype=np.int64, count=len(sets))
+        counts = np.fromiter((len(s.amounts) for s in sets), dtype=np.intp, count=len(sets))
         m = int(counts.sum())
         amount = np.fromiter((a for s in sets for a in s.amounts), dtype=float, count=m)
         exponent = np.fromiter((e for s in sets for e in s.exponents), dtype=float, count=m)
         time = np.fromiter((t for s in sets for t in s.times), dtype=float, count=m)
         return cls(
-            idx=np.repeat(np.arange(len(sets), dtype=np.int64), counts),
+            idx=np.repeat(np.arange(len(sets), dtype=np.intp), counts),
             amount=amount, exponent=exponent, time=time,
             freq=np.fromiter((s.frequency for s in sets), dtype=float, count=len(sets)),
             accrued=np.fromiter((s.accrued for s in sets), dtype=float, count=len(sets)),

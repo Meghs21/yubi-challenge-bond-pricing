@@ -86,6 +86,19 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    from .server import serve
+    serve(args.host, args.port)
+    return 0
+
+
+def cmd_site(args) -> int:
+    from .server import build_site
+    out = build_site(args.out)
+    print(f"static site -> {out} (serve the folder with any static host; the engine runs in the browser)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bondpricer", description="Deterministic bond pricing engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -115,6 +128,15 @@ def main(argv: list[str] | None = None) -> int:
     sd.add_argument("--out", type=Path, default=Path("out"))
     sd.add_argument("--bench-n", type=int, default=20000)
     sd.set_defaults(fn=cmd_demo)
+
+    sw = sub.add_parser("serve", help="run the web app (calculator, portfolio, market) locally")
+    sw.add_argument("--host", default="127.0.0.1")
+    sw.add_argument("--port", type=int, default=8000)
+    sw.set_defaults(fn=cmd_serve)
+
+    ss = sub.add_parser("site", help="build the static website (engine runs in-browser) into a folder")
+    ss.add_argument("--out", type=Path, default=Path("_site"))
+    ss.set_defaults(fn=cmd_site)
 
     args = p.parse_args(argv)
     return args.fn(args)

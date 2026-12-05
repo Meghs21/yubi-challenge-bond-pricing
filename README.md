@@ -1,6 +1,8 @@
 # Yubi Challenge — Problem 1: High-Precision Bond Pricing Engine
 
-[![docker-build-and-run](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/docker.yml/badge.svg)](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/docker.yml)
+[![docker-build-and-run](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/docker.yml/badge.svg)](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/docker.yml) [![website](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/pages.yml/badge.svg)](https://github.com/Meghs21/yubi-challenge-bond-pricing/actions/workflows/pages.yml)
+
+**Live website: https://meghs21.github.io/yubi-challenge-bond-pricing/**: the tested Python engine running in your browser. No install needed.
 
 A deterministic, vectorized bond pricing engine built for the structures common in Indian corporate debt. It supports SEBI-style day count, actual-days coupons, amortizing principal, and callable/puttable bonds. It turns term sheets and market data into clean/dirty prices, accrued interest, YTM, **yield-to-worst** (with workout date), **XIRR**, duration/convexity/DV01, curve fair value, Z-spread and benchmark spread. It also clears primary-issue bid books and estimates the **price elasticity of demand**.
 
@@ -12,7 +14,7 @@ make run
 docker build -t yubi-bond-pricer . && docker run --rm yubi-bond-pricer
 ```
 
-The container runs **(1)** the full test suite (191 tests), **(2)** the sample portfolio in `data/sample/`, **(3)** a seeded out-of-sample portfolio with 15% deliberately malformed records, and **(4)** a 20,000-bond throughput benchmark. It takes about 90 s on a laptop CPU, and CI enforces a hard 180 s limit.
+The container runs **(1)** the full test suite (215 tests), **(2)** the sample portfolio in `data/sample/`, **(3)** a seeded out-of-sample portfolio with 15% deliberately malformed records, and **(4)** a 20,000-bond throughput benchmark. It takes about 90 s on a laptop CPU, and CI enforces a hard 180 s limit.
 
 Without Docker (Python 3.11):
 
@@ -30,14 +32,35 @@ python -m bondpricer generate --n 5000 --seed 9 --adversarial 0.2 --out data/syn
 python -m bondpricer bench    --n 20000 --seed 11 --out out/benchmark.json
 ```
 
-### The report a person actually reads: `report.html`
+## The website
 
-Every `price` / `demo` run also writes a self-contained `out/sample/report.html` (no network, no JS dependencies), styled after Yubi's public visual language. It is a candidate demo, not a Yubi product, and uses no logos.
+```bash
+PYTHONPATH=src python -m bondpricer serve          # http://127.0.0.1:8000
+docker run --rm -p 8000:8000 yubi-bond-pricer python -m bondpricer serve --host 0.0.0.0
+```
 
-- **For investors.** Each bond answers "I invest ₹10,000 today: what lands in my account, and when?" It shows the return p.a. (XIRR), the rupee total, a stacked interest/principal payment chart with a payment calendar, and plain-English notes: *"The issuer can repay early on 30 Sep 2027 … Plan for 5.90%"*, early principal on amortizers, put dates, record-date (ex-coupon) effects, premium/discount.
-- **For advisors & desks.** A portfolio table (clean, accrued, YTM, yield-to-worst + workout, XIRR, duration, DV01, Z-spread, rich/cheap vs curve, outstanding factor), the par vs bootstrapped zero curve, auction cut-off / bid-to-cover / demand elasticity, and **every rejected input with its reason**.
+| Page | What it does |
+|---|---|
+| **Price a bond** | Enter (or pick) a term sheet and a price or yield. It re-prices as you type and shows YTM, yield-to-worst + workout, XIRR, an investor card ("invest ₹10,000 → these payments on these dates", with plain-English notes on calls, puts, amortization, record dates), advisor risk (duration, convexity, DV01, Z-spread, rich/cheap) and a **what-if yield slider** on the engine's price/yield curve against the duration line (the gap is convexity). |
+| **Portfolio** | Drop in your own `bonds.csv` (+ optional `market.json`) or use the sample. Investor cards, a sortable advisor table (click a bond to open it in the calculator), CSV download, and **every refused input with its reason**. |
+| **Market & auctions** | Par vs bootstrapped zero curve; the auction bid book as a demand curve with issue size and cut-off; bid-to-cover, demand elasticity ± s.e., allotments. |
+| **How it works** | Method, formulas, what the tests prove, benchmarks. |
 
-The rupee figures are the engine's own cash flows scaled by `invest / dirty`. Tests check that discounting them at the reported XIRR returns exactly ₹10,000 and that input strings are HTML-escaped.
+**No finance in JavaScript.** Every page calls one function, `bondpricer.api.handle(route, json)`:
+
+- **Locally**, `serve` (standard library only, no new dependency) answers `POST /api/<route>`.
+- **On the hosted site** (GitHub Pages, built by `python -m bondpricer site`) there is no server. The page loads this same package plus NumPy into **Pyodide** (CPython on WebAssembly) and calls `handle` in the browser, so uploaded files never leave the device.
+
+Tests pin the contract:
+- the single-bond route returns *exactly* the batch pipeline's row for every sample bond
+- price/yield curves are monotone and convex, and lie above the duration tangent
+- bad requests come back as error records and never raise, and no NaN reaches JSON
+- the server refuses path traversal and oversized bodies
+- the static build contains every file the browser engine loads
+
+In-browser and server results were compared field by field on the sample book: **max difference 0**. Running in WebAssembly also surfaced a real bug: index arrays were `int64`, which 32-bit WASM's `bincount` refuses. They are now `np.intp`, identical on 64-bit.
+
+Every `price` run also writes a static `report.html` (investor + advisor views) next to the CSV/JSON.
 
 ## Execution flow
 
@@ -74,6 +97,8 @@ market.json ─► curve bootstrap ─► per quote: settlement (T+n, holiday ca
 | `engine.py` | Pipeline orchestration, option scenarios → yield-to-worst, per-bond failure isolation, stage timings |
 | `marketdata.py` / `report.py` | Input loading and validation / CSV + JSON output |
 | `report_html.py` | Investor & advisor HTML report: rupee cash-flow plan, plain-English option notes, inline SVG charts |
+| `api.py` / `server.py` | JSON API used by every front end; stdlib web server + static-site builder |
+| `web/` | The website (HTML/CSS/JS, no build step); renders only, never prices |
 | `synth.py` / `bench.py` | Seeded synthetic + adversarial data generator / benchmark harness |
 
 ## Inputs
