@@ -55,11 +55,26 @@ def dirty_from_yield(book: FlatBook, y: np.ndarray) -> np.ndarray:
     return book._sum(book.amount * v ** (-book.exponent))
 
 
-def _price_and_slope(book: FlatBook, y: np.ndarray):
-    f = book.freq[book.idx]
-    v = 1.0 + y[book.idx] / f
-    pv = book.amount * v ** (-book.exponent)
-    return book._sum(pv), book._sum(-book.exponent * pv / (v * f))
+def _price_and_slope(book: FlatBook, y: np.ndarray, sel: np.ndarray | None = None):
+    idx, amt, e = (book.idx, book.amount, book.exponent) if sel is None else \
+        (book.idx[sel], book.amount[sel], book.exponent[sel])
+    f = book.freq[idx]
+    v = 1.0 + y[idx] / f
+    pv = amt * v ** (-e)
+    return (np.bincount(idx, weights=pv, minlength=book.n),
+            np.bincount(idx, weights=-e * pv / (v * f), minlength=book.n))
+
+
+def approx_yield(book: FlatBook, dirty: np.ndarray) -> np.ndarray:
+    """Closed-form YTM approximation used as the Newton seed:
+    (average annual gain) / (average capital employed)."""
+    total = book._sum(book.amount)
+    last = np.zeros(book.n)
+    np.maximum.at(last, book.idx, book.exponent)
+    years = np.maximum(last / book.freq, 1e-6)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        y0 = (total - dirty) / years / ((dirty + 100.0) / 2.0)
+    return np.clip(np.nan_to_num(y0, nan=0.05), YIELD_MIN + 1e-6, YIELD_MAX - 1e-6)
 
 
 def risk(book: FlatBook, y: np.ndarray) -> dict[str, np.ndarray]:
@@ -84,14 +99,19 @@ def dirty_from_curve(book: FlatBook, curve: DiscountCurve, spread: np.ndarray | 
     return book._sum(book.amount * disc)
 
 
-def _spread_price_and_slope(book: FlatBook, base_pv: np.ndarray, s: np.ndarray):
-    pv = base_pv * np.exp(-s[book.idx] * book.time)
-    return book._sum(pv), book._sum(-book.time * pv)
+def _spread_price_and_slope(book: FlatBook, base_pv: np.ndarray, s: np.ndarray,
+                            sel: np.ndarray | None = None):
+    idx, bpv, t = (book.idx, base_pv, book.time) if sel is None else \
+        (book.idx[sel], base_pv[sel], book.time[sel])
+    pv = bpv * np.exp(-s[idx] * t)
+    return (np.bincount(idx, weights=pv, minlength=book.n),
+            np.bincount(idx, weights=-t * pv, minlength=book.n))
 
 
 # ---------------------------------------------------------------- root finding
-def _solve_decreasing_vec(price_slope: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
-                          target: np.ndarray, lo_b: float, hi_b: float, x0: float,
+def _solve_decreasing_vec(price_slope: Callable[..., tuple[np.ndarray, np.ndarray]],
+                          cf_idx: np.ndarray, target: np.ndarray, lo_b: float, hi_b: float,
+                          x0: float | np.ndarray,
                           tol: float = PRICE_TOL, maxiter: int = 200):
     n = target.shape[0]
     lo = np.full(n, lo_b)
@@ -99,13 +119,15 @@ def _solve_decreasing_vec(price_slope: Callable[[np.ndarray], tuple[np.ndarray, 
     p_lo, _ = price_slope(lo)
     p_hi, _ = price_slope(hi)
     feasible = np.isfinite(target) & (target > 0) & (p_lo >= target) & (p_hi <= target)
-    x = np.full(n, x0)
+    x = np.broadcast_to(np.asarray(x0, dtype=float), (n,)).copy()
+    x = np.where((x > lo) & (x < hi), x, 0.5 * (lo + hi))
     converged = np.zeros(n, dtype=bool)
     active = feasible.copy()
     for _ in range(maxiter):
         if not active.any():
             break
-        p, dp = price_slope(x)
+        # only re-price cashflows of bonds still iterating (converged ones are frozen)
+        p, dp = price_slope(x, active[cf_idx])
         r = p - target
         hit = active & (np.abs(r) <= tol)
         converged |= hit
@@ -124,13 +146,15 @@ def _solve_decreasing_vec(price_slope: Callable[[np.ndarray], tuple[np.ndarray, 
     return x, converged, feasible
 
 
-def yields_from_dirty(book: FlatBook, dirty: np.ndarray, x0: float = 0.05):
+def yields_from_dirty(book: FlatBook, dirty: np.ndarray, x0: float | None = None):
     """Returns (yield, converged_mask, feasible_mask); unsolved entries are NaN."""
-    return _solve_decreasing_vec(lambda y: _price_and_slope(book, y),
-                                 np.asarray(dirty, dtype=float), YIELD_MIN, YIELD_MAX, x0)
+    dirty = np.asarray(dirty, dtype=float)
+    seed = approx_yield(book, dirty) if x0 is None else x0
+    return _solve_decreasing_vec(lambda y, sel=None: _price_and_slope(book, y, sel), book.idx,
+                                 dirty, YIELD_MIN, YIELD_MAX, seed)
 
 
 def z_spreads(book: FlatBook, curve: DiscountCurve, dirty: np.ndarray):
     base_pv = book.amount * curve.df(book.time)
-    return _solve_decreasing_vec(lambda s: _spread_price_and_slope(book, base_pv, s),
-                                 np.asarray(dirty, dtype=float), SPREAD_MIN, SPREAD_MAX, 0.0)
+    return _solve_decreasing_vec(lambda s, sel=None: _spread_price_and_slope(book, base_pv, s, sel),
+                                 book.idx, np.asarray(dirty, dtype=float), SPREAD_MIN, SPREAD_MAX, 0.0)
