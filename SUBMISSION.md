@@ -2,7 +2,7 @@
 **Candidate Name:** Meghna Mandawra
 **Institution & Roll Identifier:** VIT Chennai | 23BAI1196
 **GitHub Repository Link:** https://github.com/Meghs21/yubi-challenge-bond-pricing
-**Target Commit Hash:** `5cd68d12ec8b37b55589ec1b22ed3513c735b919` (code-complete commit; the next commit only records this hash)
+**Target Commit Hash:** `e0b1c3a276b496353c2115542b7487da0253af0b` (code-complete commit; the next commit only records this hash)
 
 ## 1. Problem Definition
 Price bonds deterministically at scale, including Indian NCD structures (SEBI day count, actual-days coupons, amortization, calls, puts); produce prices, yields, risk, spreads and demand elasticity. Bad inputs must never corrupt a batch.
