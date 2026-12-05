@@ -37,6 +37,15 @@ def add_months(d: date, months: int, eom: bool = False) -> date:
     return date(y, m0 + 1, min(d.day, last))
 
 
+def is_coupon_date(d: date, maturity: date, frequency: int, eom: bool) -> bool:
+    """True if ``d`` is an (unadjusted) coupon date strictly before maturity."""
+    step = 12 // frequency
+    months = (maturity.year - d.year) * 12 + (maturity.month - d.month)
+    if months <= 0 or months % step:
+        return False
+    return add_months(maturity, -months, eom and is_month_end(maturity)) == d
+
+
 class Period(NamedTuple):
     accrual_start: date      # unadjusted
     accrual_end: date        # unadjusted

@@ -5,7 +5,8 @@ from datetime import date
 import pytest
 
 from bondpricer.daycount import DayCount, contains_feb29, year_fraction
-from bondpricer.pricing import clean_price, dirty_price
+from bondpricer.instruments import FixedRateBond, TermSheetError
+from bondpricer.pricing import clean_price, dirty_price, risk_measures, yield_from_clean
 from conftest import cfs_for, make_bond
 
 
@@ -61,6 +62,67 @@ def test_actual_basis_accrued_reaches_full_coupon_continuously():
 
 
 def test_invalid_coupon_basis():
-    from bondpricer.instruments import TermSheetError
     with pytest.raises(TermSheetError):
         make_bond(coupon_basis="weird")
+
+
+# ------------------------------------------------------------ amortization
+AMORT = ((date(2027, 6, 30), 25.0), (date(2028, 6, 30), 25.0), (date(2029, 6, 30), 25.0))
+
+
+def _amort_bond(**kw):
+    base = dict(issue_date=date(2026, 6, 30), maturity_date=date(2030, 6, 30), frequency=1,
+                coupon_rate=0.08, amortization=AMORT)
+    base.update(kw)
+    return make_bond(**base)
+
+
+def test_amortizing_cashflows_by_hand():
+    cfs = cfs_for(_amort_bond(), date(2026, 6, 30))
+    # coupon on outstanding + scheduled principal
+    assert cfs.amounts == pytest.approx((8.0 + 25, 6.0 + 25, 4.0 + 25, 2.0 + 25), abs=1e-12)
+    assert sum(cfs.amounts) - 20.0 == pytest.approx(100.0)       # all principal returned once
+    assert cfs.factor == 1.0
+
+
+def test_amortizing_par_invariant_prices_at_outstanding():
+    # At y = coupon on a coupon date, clean price == outstanding principal (per 100 original)
+    for settle, outstanding in [(date(2026, 6, 30), 100.0), (date(2027, 6, 30), 75.0),
+                                (date(2028, 6, 30), 50.0), (date(2029, 6, 30), 25.0)]:
+        cfs = cfs_for(_amort_bond(), settle)
+        assert cfs.factor * 100 == pytest.approx(outstanding)
+        assert clean_price(cfs, 0.08) == pytest.approx(outstanding, abs=1e-10)
+
+
+def test_amortizing_accrued_on_outstanding_and_round_trip():
+    cfs = cfs_for(_amort_bond(day_count=DayCount.ACT_365F), date(2027, 12, 30))
+    assert cfs.accrued == pytest.approx(8.0 * 0.75 * 0.5, abs=1e-12)   # 183 of 366 days, coupon on the 75 outstanding
+    p = clean_price(cfs, 0.091)
+    assert yield_from_clean(cfs, p) == pytest.approx(0.091, abs=1e-12)
+
+
+def test_amortizing_shortens_duration():
+    plain = cfs_for(_amort_bond(amortization=()), date(2026, 12, 7))
+    amort = cfs_for(_amort_bond(), date(2026, 12, 7))
+    assert risk_measures(amort, 0.08).macaulay_duration < risk_measures(plain, 0.08).macaulay_duration
+
+
+@pytest.mark.parametrize("events", [
+    ((date(2027, 5, 30), 25.0),),                          # not a coupon date
+    ((date(2028, 6, 30), 25.0), (date(2027, 6, 30), 25.0)),  # not increasing
+    ((date(2027, 6, 30), 60.0), (date(2028, 6, 30), 40.0)),  # nothing left for maturity
+    ((date(2027, 6, 30), -5.0),),                          # negative
+    ((date(2030, 6, 30), 25.0),),                          # on maturity
+])
+def test_invalid_amortization_rejected(events):
+    with pytest.raises(TermSheetError):
+        _amort_bond(amortization=events)
+
+
+def test_amortization_csv_parsing():
+    row = dict(bond_id="A", issue_date="2026-06-30", maturity_date="2030-06-30", coupon_pct="8",
+               frequency="1", day_count="30/360", amortization="2027-06-30=25;2028-06-30=25")
+    assert FixedRateBond.from_mapping(row).amortization == ((date(2027, 6, 30), 25.0), (date(2028, 6, 30), 25.0))
+    for bad in ("2027-06-30:25", "2027-06-30=abc", "2027-13-30=25"):
+        with pytest.raises(TermSheetError):
+            FixedRateBond.from_mapping({**row, "amortization": bad})

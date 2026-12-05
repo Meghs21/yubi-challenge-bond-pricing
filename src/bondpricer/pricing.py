@@ -48,6 +48,7 @@ class CashflowSet:
     accrued: float
     ex_coupon: bool
     current_period: Period
+    factor: float = 1.0              # outstanding / original face at settlement
 
     @property
     def years_to_maturity(self) -> float:
@@ -77,7 +78,8 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
                                                         p.notional_start, p.accrual_end)
 
     w = period_fraction(dc, settlement, cur.accrual_end, cur.notional_start, cur.accrual_end)
-    c_cur = coupon(cur)
+    amort = dict(bond.amortization)
+    c_cur = coupon(cur) * bond.outstanding(cur.accrual_start) / 100.0
     acc_frac = period_fraction(dc, cur.accrual_start, settlement, cur.accrual_start, cur.accrual_end)
 
     ex = (bond.ex_coupon_days > 0
@@ -90,11 +92,13 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
     amounts, exps, times, pays = [], [], [], []
     last = len(sched) - 1
     for j, p in enumerate(sched[k:]):
-        amt = coupon(p)
+        out = bond.outstanding(p.accrual_start)
+        amt = coupon(p) * out / 100.0
         if j == 0 and ex:
-            amt = 0.0
+            amt = 0.0            # coupon goes to the record-date holder; principal still flows
+        amt += amort.get(p.accrual_end, 0.0)
         if k + j == last:
-            amt += bond.redemption
+            amt += out * bond.redemption / 100.0
         if amt == 0.0:
             continue
         amounts.append(amt)
@@ -104,7 +108,7 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
 
     return CashflowSet(bond.bond_id, bond.frequency, settlement, bond.maturity_date,
                        tuple(amounts), tuple(exps), tuple(times), tuple(pays),
-                       accrued, ex, cur)
+                       accrued, ex, cur, bond.outstanding(settlement) / 100.0)
 
 
 def dirty_price(cfs: CashflowSet, y: float) -> float:

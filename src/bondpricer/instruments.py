@@ -8,7 +8,7 @@ from typing import Mapping
 
 from .bizdays import BusinessDayConvention
 from .daycount import DayCount
-from .schedule import VALID_FREQUENCIES
+from .schedule import VALID_FREQUENCIES, is_coupon_date
 
 
 class TermSheetError(ValueError):
@@ -52,6 +52,23 @@ def _int(name: str, x) -> int:
     return int(v)
 
 
+Events = tuple[tuple[date, float], ...]
+
+
+def _parse_events(name: str, raw) -> Events:
+    """Parse "2028-06-30=25;2029-06-30=25" into ((date, value), ...)."""
+    s = "" if raw is None else str(raw).strip()
+    if not s:
+        return ()
+    out = []
+    for part in s.split(";"):
+        if "=" not in part:
+            raise TermSheetError(f"{name}: expected DATE=VALUE, got {part!r}")
+        d, v = part.split("=", 1)
+        out.append((_parse_date(d), _finite(name, v)))
+    return tuple(out)
+
+
 @dataclass(frozen=True, slots=True)
 class FixedRateBond:
     bond_id: str
@@ -70,6 +87,9 @@ class FixedRateBond:
     # "actual": coupon = 100*c*year_fraction(period) under the bond's day count
     #           (Indian corporate style: amounts vary with the days in each period).
     coupon_basis: str = "fixed"
+    # Partial redemptions at par: ((coupon date, % of ORIGINAL face), ...).
+    # Coupons accrue on the outstanding notional; the rest redeems at maturity.
+    amortization: Events = ()
 
     def __post_init__(self) -> None:
         if not self.bond_id or not str(self.bond_id).strip():
@@ -88,6 +108,24 @@ class FixedRateBond:
             raise TermSheetError(f"{self.bond_id}: ex_coupon_days must be shorter than a coupon period")
         if self.coupon_basis not in ("fixed", "actual"):
             raise TermSheetError(f"{self.bond_id}: coupon_basis must be 'fixed' or 'actual'")
+        self._check_events("amortization", self.amortization, 0.0, 100.0)
+        if sum(p for _, p in self.amortization) >= 100.0 - 1e-9:
+            raise TermSheetError(f"{self.bond_id}: amortization must leave principal to redeem at maturity")
+
+    def _check_events(self, name: str, events: Events, lo: float, hi: float) -> None:
+        prev = None
+        for d, v in events:
+            if not (math.isfinite(v) and lo < v < hi):
+                raise TermSheetError(f"{self.bond_id}: {name} value {v} outside ({lo}, {hi})")
+            if prev is not None and d <= prev:
+                raise TermSheetError(f"{self.bond_id}: {name} dates must be strictly increasing")
+            if not (self.issue_date < d < self.maturity_date) or                     not is_coupon_date(d, self.maturity_date, self.frequency, self.eom):
+                raise TermSheetError(f"{self.bond_id}: {name} date {d} is not a coupon date before maturity")
+            prev = d
+
+    def outstanding(self, d: date) -> float:
+        """Outstanding principal per 100 original face after all redemptions on or before ``d``."""
+        return 100.0 - sum(p for ad, p in self.amortization if ad <= d)
 
     @property
     def coupon_per_period(self) -> float:
@@ -111,6 +149,7 @@ class FixedRateBond:
                 settlement_days=_int("settlement_days", row.get("settlement_days") or 1),
                 ex_coupon_days=_int("ex_coupon_days", row.get("ex_coupon_days") or 0),
                 coupon_basis=str(row.get("coupon_basis") or "fixed").strip().lower(),
+                amortization=_parse_events("amortization", row.get("amortization")),
             )
         except KeyError as exc:
             raise TermSheetError(f"missing column {exc.args[0]!r}") from None
