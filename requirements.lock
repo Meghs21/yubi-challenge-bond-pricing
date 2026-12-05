@@ -1,0 +1,7 @@
+# Fully pinned runtime + test dependency closure (Python 3.11, linux/amd64 + arm64 wheels).
+numpy==2.2.6
+pytest==9.1.1
+iniconfig==2.3.0
+packaging==25.0
+pluggy==1.6.0
+pygments==2.17.2

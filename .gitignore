@@ -1,0 +1,7 @@
+out/
+out_demo.txt
+p.out
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
