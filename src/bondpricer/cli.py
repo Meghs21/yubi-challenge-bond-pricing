@@ -12,6 +12,7 @@ from . import bench
 from .engine import price_book
 from .marketdata import load_bonds, load_market
 from .report import console_table, write_outputs
+from .report_html import write_html
 from .synth import FIELDS, generate
 
 
@@ -20,9 +21,10 @@ def cmd_price(args) -> int:
     market, mkt_errors = load_market(args.market)
     res = price_book(bonds, market, vectorized=not args.scalar, upstream_errors=bond_errors + mkt_errors)
     summary = write_outputs(res, args.out)
+    write_html(res, Path(args.out) / "report.html")
     print(console_table(res))
     print(f"\npriced {summary['priced']} | rejected {summary['rejected']} | auctions {summary['auctions']}"
-          f" | outputs -> {args.out}")
+          f" | outputs -> {args.out} (open report.html for the investor & advisor views)")
     for a in res.auctions:
         if "error" in a:
             print(f"  auction {a['bond_id']}: ERROR {a['error']}")

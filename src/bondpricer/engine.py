@@ -48,6 +48,10 @@ class EngineResult:
     curve: DiscountCurve
     timings_ms: dict[str, float] = field(default_factory=dict)
     n_quotes: int = 0  # quotes that reached the engine (each -> one row or one error)
+    # for presentation layers: term sheet + maturity-scenario cashflows of each priced bond
+    bonds: dict[str, FixedRateBond] = field(default_factory=dict)
+    cashflows: dict[str, CashflowSet] = field(default_factory=dict)
+    valuation_date: date | None = None
 
 
 @dataclass(frozen=True)
@@ -140,7 +144,11 @@ def price_book(bonds: list[FixedRateBond], market: MarketData, *,
         auctions.append(_auction_report(book))
     timer.lap("auctions", t0)
 
-    return EngineResult(rows, errors, auctions, curve, timer.out, len(market.quotes))
+    priced = {r["bond_id"] for r in rows}
+    return EngineResult(rows, errors, auctions, curve, timer.out, len(market.quotes),
+                        bonds={w[1].bond_id: w[1] for w in work if w[1].bond_id in priced},
+                        cashflows={w[1].bond_id: w[2] for w in work if w[1].bond_id in priced},
+                        valuation_date=market.valuation_date)
 
 
 # ----------------------------------------------------------------- solving

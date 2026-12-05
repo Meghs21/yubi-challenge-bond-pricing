@@ -12,7 +12,7 @@ make run
 docker build -t yubi-bond-pricer . && docker run --rm yubi-bond-pricer
 ```
 
-The container runs **(1)** the full test suite (175 tests), **(2)** the sample portfolio in `data/sample/`, **(3)** a seeded out-of-sample portfolio with 15% deliberately malformed records, and **(4)** a 20,000-bond throughput benchmark. It takes about 90 s on a laptop CPU, and CI enforces a hard 180 s limit.
+The container runs **(1)** the full test suite (191 tests), **(2)** the sample portfolio in `data/sample/`, **(3)** a seeded out-of-sample portfolio with 15% deliberately malformed records, and **(4)** a 20,000-bond throughput benchmark. It takes about 90 s on a laptop CPU, and CI enforces a hard 180 s limit.
 
 Without Docker (Python 3.11):
 
@@ -29,6 +29,15 @@ python -m bondpricer price    --bonds data/sample/bonds.csv --market data/sample
 python -m bondpricer generate --n 5000 --seed 9 --adversarial 0.2 --out data/synthetic
 python -m bondpricer bench    --n 20000 --seed 11 --out out/benchmark.json
 ```
+
+### The report a person actually reads: `report.html`
+
+Every `price` / `demo` run also writes a self-contained `out/sample/report.html` (no network, no JS dependencies), styled after Yubi's public visual language. It is a candidate demo, not a Yubi product, and uses no logos.
+
+- **For investors.** Each bond answers "I invest ₹10,000 today: what lands in my account, and when?" It shows the return p.a. (XIRR), the rupee total, a stacked interest/principal payment chart with a payment calendar, and plain-English notes: *"The issuer can repay early on 30 Sep 2027 … Plan for 5.90%"*, early principal on amortizers, put dates, record-date (ex-coupon) effects, premium/discount.
+- **For advisors & desks.** A portfolio table (clean, accrued, YTM, yield-to-worst + workout, XIRR, duration, DV01, Z-spread, rich/cheap vs curve, outstanding factor), the par vs bootstrapped zero curve, auction cut-off / bid-to-cover / demand elasticity, and **every rejected input with its reason**.
+
+The rupee figures are the engine's own cash flows scaled by `invest / dirty`. Tests check that discounting them at the reported XIRR returns exactly ₹10,000 and that input strings are HTML-escaped.
 
 ## Execution flow
 
@@ -47,7 +56,7 @@ market.json ─► curve bootstrap ─► per quote: settlement (T+n, holiday ca
                                                    ▼
              auction clearing + constant-elasticity demand fit (per bid book)
                                                    ▼
-   out/pricing_report.{csv,json}  errors.json  auctions.json  summary.json  benchmark.json
+   out/pricing_report.{csv,json}  report.html  errors.json  auctions.json  summary.json  benchmark.json
 ```
 
 ## Source layout
@@ -64,6 +73,7 @@ market.json ─► curve bootstrap ─► per quote: settlement (T+n, holiday ca
 | `elasticity.py` | Uniform-price auction clearing, demand schedule, log-log elasticity fit, arc elasticity |
 | `engine.py` | Pipeline orchestration, option scenarios → yield-to-worst, per-bond failure isolation, stage timings |
 | `marketdata.py` / `report.py` | Input loading and validation / CSV + JSON output |
+| `report_html.py` | Investor & advisor HTML report: rupee cash-flow plan, plain-English option notes, inline SVG charts |
 | `synth.py` / `bench.py` | Seeded synthetic + adversarial data generator / benchmark harness |
 
 ## Inputs
