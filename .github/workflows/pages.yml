@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: "3.11.9"
       - name: Install pinned dependencies
-        run: pip install --only-binary=:all: -r requirements.lock
+        run: "pip install --only-binary=:all: -r requirements.lock"
       - name: Web/API tests must pass before publishing
         run: python -m pytest tests/test_web.py tests/test_report_html.py
       - name: Build static site
