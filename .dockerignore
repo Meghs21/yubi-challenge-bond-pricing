@@ -1,0 +1,6 @@
+out/
+.git/
+**/__pycache__/
+.pytest_cache/
+p.out
+out_demo.txt
