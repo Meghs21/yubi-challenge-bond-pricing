@@ -2,7 +2,7 @@
 **Candidate Name:** Meghna Mandawra
 **Institution & Roll Identifier:** VIT Chennai | 23BAI1196
 **GitHub Repository Link:** https://github.com/Meghs21/yubi-challenge-bond-pricing
-**Target Commit Hash:** `<SHA>`
+**Target Commit Hash:** `19dfc4141b8c4b58fa7116f79c7446f4390337e4` (code-complete commit; the next commit only records this hash)
 
 ## 1. Problem Definition
 Price fixed-rate bonds deterministically and at scale. The engine must honour each term sheet's conventions: day count, frequency, stubs, end-of-month, business days, settlement lag and ex-coupon. From market data it produces prices, yields, risk measures and spreads, and it quantifies price elasticity of demand. Bad inputs must never corrupt a batch.
