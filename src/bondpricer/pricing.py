@@ -55,20 +55,28 @@ class CashflowSet:
         return (self.maturity - self.settlement).days / 365.0
 
 
-def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar, *,
-                    workout: date | None = None, workout_price: float | None = None) -> CashflowSet:
-    """Future cashflows per 100 original face.
-
-    With ``workout`` (a call/put exercise date), the bond is assumed redeemed on
-    that coupon date at ``workout_price`` per 100 of outstanding notional.
-    """
+def remaining_schedule(bond: FixedRateBond, settlement: date, cal: HolidayCalendar) -> tuple[Period, ...]:
+    """Coupon periods from the one containing ``settlement`` to maturity."""
     if settlement < bond.issue_date:
         raise PricingError(f"{bond.bond_id}: settlement {settlement} before issue {bond.issue_date}")
     if settlement >= bond.maturity_date:
         raise PricingError(f"{bond.bond_id}: settlement {settlement} on/after maturity {bond.maturity_date}")
+    return generate_schedule(bond.issue_date, bond.maturity_date, bond.frequency,
+                             bond.bdc, cal, bond.eom, from_date=settlement)
 
-    sched = generate_schedule(bond.issue_date, bond.maturity_date, bond.frequency,
-                              bond.bdc, cal, bond.eom, from_date=settlement)
+
+def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar, *,
+                    workout: date | None = None, workout_price: float | None = None,
+                    sched: tuple[Period, ...] | None = None) -> CashflowSet:
+    """Future cashflows per 100 original face.
+
+    With ``workout`` (a call/put exercise date), the bond is assumed redeemed on
+    that coupon date at ``workout_price`` per 100 of outstanding notional.
+    ``sched`` lets callers reuse one ``remaining_schedule`` across all of a
+    bond's redemption scenarios instead of regenerating it per scenario.
+    """
+    if sched is None:
+        sched = remaining_schedule(bond, settlement, cal)
     dc = bond.day_count
     k = next(i for i, p in enumerate(sched) if p.accrual_end > settlement)
     cur = sched[k]
@@ -105,8 +113,9 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar,
         if last is None or workout <= settlement:
             raise PricingError(f"{bond.bond_id}: exercise date {workout} is not a future coupon date")
         end_date, end_price = workout, workout_price
+    amortizing = bool(bond.amortization)
     for j, p in enumerate(sched[k:]):
-        out = bond.outstanding(p.accrual_start)
+        out = bond.outstanding(p.accrual_start) if amortizing else 100.0
         amt = coupon(p) * out / 100.0
         if j == 0 and ex:
             amt = 0.0            # coupon goes to the record-date holder; principal still flows

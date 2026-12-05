@@ -33,6 +33,7 @@ from .elasticity import DemandError, clear_auction, demand_schedule, fit_demand
 from .instruments import FixedRateBond, TermSheetError
 from .marketdata import MarketData, Quote
 from .pricing import (CashflowSet, PricingError, build_cashflows, curve_dirty_price,
+                      remaining_schedule,
                       dirty_price, risk_measures, xirr, yield_from_dirty, z_spread)
 
 MATURITY, CALL, PUT = "maturity", "call", "put"
@@ -110,17 +111,18 @@ def price_book(bonds: list[FixedRateBond], market: MarketData, *,
         try:
             cal = cal_for(bond.calendar)
             settle = cal.add_business_days(market.valuation_date, bond.settlement_days)
-            cfs = build_cashflows(bond, settle, cal)
+            periods = remaining_schedule(bond, settle, cal)      # generated once per bond
+            cfs = build_cashflows(bond, settle, cal, sched=periods)
         except (PricingError, TermSheetError, ValueError) as exc:
             errors.append(_err(q.bond_id, "cashflows", str(exc)))
             continue
         i = len(work)
         work.append((q, bond, cfs))
-        for kind, sched in ((CALL, bond.call_schedule), (PUT, bond.put_schedule)):
-            for d, px in sched:
+        for kind, options in ((CALL, bond.call_schedule), (PUT, bond.put_schedule)):
+            for d, px in options:
                 if d > settle:
-                    extra.append(Scenario(i, kind, d, build_cashflows(bond, settle, cal,
-                                                                      workout=d, workout_price=px)))
+                    extra.append(Scenario(i, kind, d, build_cashflows(
+                        bond, settle, cal, workout=d, workout_price=px, sched=periods)))
     # base (maturity) scenario of work item i is scenario i; option scenarios follow
     scen = [Scenario(i, MATURITY, w[2].maturity, w[2]) for i, w in enumerate(work)] + extra
     t0 = timer.lap("schedules_cashflows", t0)
