@@ -29,6 +29,9 @@ class DayCount(str, Enum):
     THIRTY_E_360 = "30E/360"       # Eurobond basis
     ACT_ACT_ISDA = "ACT/ACT-ISDA"
     ACT_ACT_ICMA = "ACT/ACT-ICMA"
+    # Indian listed corporate debt (SEBI uniform day-count convention, as I read it):
+    # actual days / 365, or / 366 when the interest period contains 29 February.
+    ACT_ACT_SEBI = "ACT/ACT-SEBI"
 
     @classmethod
     def parse(cls, raw: str) -> "DayCount":
@@ -54,7 +57,9 @@ _ALIASES = {
     "ACTACTISDA": DayCount.ACT_ACT_ISDA,
     "ACTACTICMA": DayCount.ACT_ACT_ICMA,
     "ACTACTISMA": DayCount.ACT_ACT_ICMA,
-    "ACTACT": DayCount.ACT_ACT_ICMA,  # bond-market default meaning of ACT/ACT
+    "ACTACT": DayCount.ACT_ACT_ICMA,
+    "ACTACTSEBI": DayCount.ACT_ACT_SEBI,
+    "SEBI": DayCount.ACT_ACT_SEBI,  # bond-market default meaning of ACT/ACT
 }
 
 
@@ -79,6 +84,14 @@ def _act_act_isda(d1: date, d2: date) -> float:
     return first + (d2.year - d1.year - 1) + last
 
 
+def contains_feb29(d1: date, d2: date) -> bool:
+    """True if some 29 February x satisfies d1 <= x < d2 (the days that accrue)."""
+    for y in range(d1.year, d2.year + 1):
+        if is_leap(y) and d1 <= date(y, 2, 29) < d2:
+            return True
+    return False
+
+
 def year_fraction(dc: DayCount, d1: date, d2: date,
                   ref_start: date | None = None, ref_end: date | None = None,
                   frequency: int | None = None) -> float:
@@ -98,6 +111,8 @@ def year_fraction(dc: DayCount, d1: date, d2: date,
         return _thirty_360_days(d1, d2, european=True) / 360.0
     if dc is DayCount.ACT_ACT_ISDA:
         return _act_act_isda(d1, d2)
+    if dc is DayCount.ACT_ACT_SEBI:
+        return (d2 - d1).days / (366.0 if contains_feb29(d1, d2) else 365.0)
     if dc is DayCount.ACT_ACT_ICMA:
         if ref_start is None or ref_end is None or not frequency:
             raise ValueError("ACT/ACT-ICMA requires a reference period and frequency")
@@ -107,7 +122,7 @@ def year_fraction(dc: DayCount, d1: date, d2: date,
 
 def measure(dc: DayCount, d1: date, d2: date) -> float:
     """Convention-specific length of [d1, d2] used for ratios of intervals."""
-    if dc in (DayCount.ACT_365F, DayCount.ACT_360, DayCount.ACT_ACT_ICMA):
+    if dc in (DayCount.ACT_365F, DayCount.ACT_360, DayCount.ACT_ACT_ICMA, DayCount.ACT_ACT_SEBI):
         return float((d2 - d1).days)
     if dc is DayCount.THIRTY_360:
         return float(_thirty_360_days(d1, d2, european=False))

@@ -7,8 +7,9 @@ Street-convention (ICMA) yield pricing, per 100 face:
     AI       = C_cur * measure(start, settle) / measure(start, next)
     Clean    = Dirty - AI
 
-Regular coupons are exactly 100*c/f; a short first stub pays
-100*c/f * measure(start, end) / measure(notional_start, end).
+Coupon basis "fixed": regular coupons are exactly 100*c/f and a short first
+stub pays 100*c/f * measure(start, end) / measure(notional_start, end).
+Coupon basis "actual": every coupon is 100*c*year_fraction(start, end).
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from datetime import date, timedelta
 
 from .bizdays import HolidayCalendar
 from .curve import DiscountCurve
-from .daycount import period_fraction
+from .daycount import DayCount, period_fraction, year_fraction
 from .instruments import FixedRateBond
 from .schedule import Period, generate_schedule
 from .solvers import SolverError, solve_decreasing
@@ -65,7 +66,11 @@ def build_cashflows(bond: FixedRateBond, settlement: date, cal: HolidayCalendar)
     k = next(i for i, p in enumerate(sched) if p.accrual_end > settlement)
     cur = sched[k]
 
+    actual = bond.coupon_basis == "actual" and dc is not DayCount.ACT_ACT_ICMA
+
     def coupon(p: Period) -> float:
+        if actual:
+            return 100.0 * bond.coupon_rate * year_fraction(dc, p.accrual_start, p.accrual_end)
         if not p.is_stub:
             return bond.coupon_per_period
         return bond.coupon_per_period * period_fraction(dc, p.accrual_start, p.accrual_end,

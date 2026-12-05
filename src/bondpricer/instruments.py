@@ -66,6 +66,10 @@ class FixedRateBond:
     redemption: float = 100.0
     settlement_days: int = 1
     ex_coupon_days: int = 0            # calendar days before coupon date the bond trades ex
+    # "fixed": every regular coupon is exactly 100*c/f (government / Eurobond style).
+    # "actual": coupon = 100*c*year_fraction(period) under the bond's day count
+    #           (Indian corporate style: amounts vary with the days in each period).
+    coupon_basis: str = "fixed"
 
     def __post_init__(self) -> None:
         if not self.bond_id or not str(self.bond_id).strip():
@@ -82,6 +86,8 @@ class FixedRateBond:
             raise TermSheetError(f"{self.bond_id}: settlement_days must be in [0, 30]")
         if not (0 <= self.ex_coupon_days < 365 // self.frequency):
             raise TermSheetError(f"{self.bond_id}: ex_coupon_days must be shorter than a coupon period")
+        if self.coupon_basis not in ("fixed", "actual"):
+            raise TermSheetError(f"{self.bond_id}: coupon_basis must be 'fixed' or 'actual'")
 
     @property
     def coupon_per_period(self) -> float:
@@ -104,6 +110,7 @@ class FixedRateBond:
                 redemption=_finite("redemption", row.get("redemption") or 100.0),
                 settlement_days=_int("settlement_days", row.get("settlement_days") or 1),
                 ex_coupon_days=_int("ex_coupon_days", row.get("ex_coupon_days") or 0),
+                coupon_basis=str(row.get("coupon_basis") or "fixed").strip().lower(),
             )
         except KeyError as exc:
             raise TermSheetError(f"missing column {exc.args[0]!r}") from None
