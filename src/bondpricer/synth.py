@@ -16,10 +16,12 @@ from .bizdays import BusinessDayConvention, get_calendar
 from .daycount import DayCount
 from .instruments import FixedRateBond, TermSheetError
 from .pricing import PricingError, build_cashflows, dirty_price
+from .schedule import add_months
 
 CURVE_TENORS = (0.25, 0.5, 1, 2, 3, 5, 7, 10, 15, 20, 30, 40)
 FIELDS = ("bond_id", "issue_date", "maturity_date", "coupon_pct", "frequency", "day_count",
-          "bdc", "calendar", "eom", "redemption", "settlement_days", "ex_coupon_days")
+          "bdc", "calendar", "eom", "redemption", "settlement_days", "ex_coupon_days",
+          "coupon_basis", "amortization", "call_schedule", "put_schedule")
 
 
 def nelson_siegel(t: float, b0: float, b1: float, b2: float, tau: float) -> float:
@@ -35,6 +37,36 @@ def make_curve(rng: random.Random) -> list[dict]:
              "frequency": 2} for t in CURVE_TENORS]
 
 
+def _coupon_dates(issue: date, maturity: date, freq: int, eom: bool) -> list[date]:
+    out, k = [], 1
+    while True:
+        d = add_months(maturity, -k * (12 // freq), eom)
+        if d <= issue:
+            return sorted(out)
+        out.append(d)
+        k += 1
+
+
+def _events(pairs) -> str:
+    return ";".join(f"{d.isoformat()}={v}" for d, v in pairs)
+
+
+def _random_features(rng: random.Random, issue: date, maturity: date, freq: int, eom: bool) -> dict:
+    """Indian-market features: actual-days coupons, amortization, calls, puts."""
+    dates = _coupon_dates(issue, maturity, freq, eom)
+    out = {"coupon_basis": "actual" if rng.random() < 0.3 else "fixed",
+           "amortization": "", "call_schedule": "", "put_schedule": ""}
+    if len(dates) >= 4 and rng.random() < 0.15:
+        picks = sorted(rng.sample(dates[len(dates) // 2:], k=min(3, len(dates) // 2)))
+        out["amortization"] = _events((d, rng.choice((10, 15, 20, 25))) for d in picks)
+    if len(dates) >= 2 and rng.random() < 0.2:
+        picks = sorted(rng.sample(dates, k=min(rng.randint(1, 3), len(dates))))
+        out["call_schedule"] = _events((d, rng.choice((100, 100.5, 101, 102))) for d in picks)
+    if len(dates) >= 2 and rng.random() < 0.1:
+        out["put_schedule"] = _events([(rng.choice(dates), 100)])
+    return out
+
+
 def _random_bond(rng: random.Random, i: int, val: date) -> dict:
     freq = rng.choice((1, 2, 2, 2, 4, 12))
     issue = val - timedelta(days=rng.randint(0, 15 * 365))
@@ -42,6 +74,7 @@ def _random_bond(rng: random.Random, i: int, val: date) -> dict:
     maturity = issue + timedelta(days=rng.randint(min_life, min_life + 40 * 365))
     zero = rng.random() < 0.05
     ex_days = 0 if rng.random() < 0.8 else min(rng.choice((7, 15, 21)), 365 // freq - 1)
+    eom = rng.choice(("true", "false"))
     return {
         "bond_id": f"SYN{i:06d}",
         "issue_date": issue.isoformat(),
@@ -51,10 +84,11 @@ def _random_bond(rng: random.Random, i: int, val: date) -> dict:
         "day_count": rng.choice([d.value for d in DayCount]),
         "bdc": rng.choice([b.value for b in BusinessDayConvention]),
         "calendar": rng.choice(("WEEKENDS", "IN")),
-        "eom": rng.choice(("true", "false")),
+        "eom": eom,
         "redemption": 100 if rng.random() < 0.9 else rng.choice((101, 102.5)),
         "settlement_days": rng.choice((0, 1, 1, 2)),
         "ex_coupon_days": ex_days,
+        **_random_features(rng, issue, maturity, freq, eom == "true"),
     }
 
 
@@ -96,6 +130,10 @@ _ADVERSARIAL_ROWS = (
     {"redemption": 0},                                      # zero redemption
     {"calendar": "MARS"},                                   # unknown calendar
     {"coupon_pct": "nan"},                                  # NaN
+    {"amortization": "2027-01-01=150"},                     # redeems more than the bond
+    {"call_schedule": "garbage"},                           # unparseable option schedule
+    {"put_schedule": "2026-12-31=-100"},                    # negative put price
+    {"coupon_basis": "lunar"},                              # unknown coupon basis
 )
 _ADVERSARIAL_QUOTES = (
     {"clean_price": -5.0}, {"clean_price": 0.0}, {"clean_price": 1e-7},

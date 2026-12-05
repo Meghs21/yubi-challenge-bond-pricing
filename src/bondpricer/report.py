@@ -45,7 +45,7 @@ def write_outputs(res: EngineResult, out_dir: str | Path) -> dict:
     return summary
 
 
-def console_table(res: EngineResult, limit: int = 15) -> str:
+def console_table(res: EngineResult, limit: int = 20) -> str:
     hdr = f"{'bond_id':<18}{'clean':>11}{'accrued':>9}{'ytm%':>9}{'ytw%':>9}{'modDur':>8}{'conv':>9}{'dv01':>8}{'zspd bp':>9}{'r/c':>8}"
     lines = [hdr, "-" * len(hdr)]
     for r in res.rows[:limit]:

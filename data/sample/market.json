@@ -28,6 +28,9 @@
     {"bond_id": "ISDA-2033",        "yield_pct": 6.70},
     {"bond_id": "PREMIUM-RED-2029", "clean_price": 104.00},
     {"bond_id": "NEARMAT-2027",     "clean_price": 100.05},
+    {"bond_id": "NCD-CALL-2031",    "clean_price": 103.50},
+    {"bond_id": "NCD-AMORT-2030",   "yield_pct": 9.60},
+    {"bond_id": "NCD-PUT-2033",     "clean_price": 94.00},
     {"bond_id": "BROKEN-TERMSHEET", "clean_price": 100.00},
     {"bond_id": "GHOST-BOND",       "clean_price": 100.00},
     {"bond_id": "GOV-IN-2034",      "clean_price": 0.0}

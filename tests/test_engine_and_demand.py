@@ -32,11 +32,18 @@ def _load_synthetic(n, seed, adv):
 
 
 def _check_row_invariants(res, bonds_by_id, market):
+    def b_date(bond_id):
+        return bonds_by_id[bond_id].maturity_date.isoformat()
+
     for r in res.rows:
         vals = [v for v in r.values() if isinstance(v, float)]
         assert all(math.isfinite(v) for v in vals), r["bond_id"]
         assert r["dirty_price"] == pytest.approx(r["clean_price"] + r["accrued_interest"], abs=1e-9)
         assert r["dirty_price"] > 0 and r["modified_duration"] >= 0 and r["convexity"] >= 0
+        assert r["ytw_pct"] <= r["ytm_pct"] + 1e-9                  # worst case includes maturity
+        assert r["workout_type"] in ("maturity", "call") and 0 < r["factor"] <= 1
+        if r["best_put_yield_pct"] is not None:
+            assert r["best_put_date"] < b_date(r["bond_id"])
         b = bonds_by_id[r["bond_id"]]
         cal = get_calendar(b.calendar, market.holidays.get(b.calendar, ()))
         cfs = build_cashflows(b, cal.add_business_days(market.valuation_date, b.settlement_days), cal)
@@ -73,12 +80,18 @@ def test_adversarial_out_of_sample_never_crashes(seed):
 
 def test_vectorized_and_scalar_engines_agree():
     bonds, market, _, _ = _load_synthetic(300, 42, adv=0.1)
+    assert any(b.call_schedule for b in bonds) and any(b.amortization for b in bonds)
     v = price_book(bonds, market, vectorized=True)
     s = price_book(bonds, market, vectorized=False)
     assert [r["bond_id"] for r in v.rows] == [r["bond_id"] for r in s.rows]
     for a, b in zip(v.rows, s.rows):
-        for k in ("clean_price", "ytm_pct", "modified_duration", "convexity", "curve_fair_clean"):
-            assert a[k] == pytest.approx(b[k], abs=1e-8), (a["bond_id"], k)
+        assert (a["workout_type"], a["workout_date"]) == (b["workout_type"], b["workout_date"])
+        for k in ("clean_price", "ytm_pct", "ytw_pct", "xirr_pct", "modified_duration", "convexity",
+                  "curve_fair_clean"):
+            if a[k] is None or b[k] is None:
+                assert a[k] == b[k], (a["bond_id"], k)
+            else:
+                assert a[k] == pytest.approx(b[k], abs=1e-8), (a["bond_id"], k)
 
 
 def test_engine_output_is_deterministic():
