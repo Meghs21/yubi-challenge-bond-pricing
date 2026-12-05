@@ -1,0 +1,53 @@
+{
+  "valuation_date": "2026-12-04",
+  "curve": [
+    {"tenor_years": 0.25, "par_yield_pct": 5.60, "frequency": 2},
+    {"tenor_years": 0.5,  "par_yield_pct": 5.70, "frequency": 2},
+    {"tenor_years": 1,    "par_yield_pct": 5.80, "frequency": 2},
+    {"tenor_years": 2,    "par_yield_pct": 5.95, "frequency": 2},
+    {"tenor_years": 3,    "par_yield_pct": 6.05, "frequency": 2},
+    {"tenor_years": 5,    "par_yield_pct": 6.25, "frequency": 2},
+    {"tenor_years": 7,    "par_yield_pct": 6.40, "frequency": 2},
+    {"tenor_years": 10,   "par_yield_pct": 6.55, "frequency": 2},
+    {"tenor_years": 15,   "par_yield_pct": 6.75, "frequency": 2},
+    {"tenor_years": 20,   "par_yield_pct": 6.85, "frequency": 2},
+    {"tenor_years": 30,   "par_yield_pct": 6.95, "frequency": 2}
+  ],
+  "holidays": {"IN": ["2026-12-25"]},
+  "quotes": [
+    {"bond_id": "GOV-IN-2034",      "clean_price": 103.10},
+    {"bond_id": "GOV-IN-2036",      "yield_pct": 6.62},
+    {"bond_id": "CORP-IN-2029-ANN", "clean_price": 102.45},
+    {"bond_id": "CORP-IN-2031-QTR", "yield_pct": 8.10},
+    {"bond_id": "TSY-STYLE-2035",   "clean_price": 98.75},
+    {"bond_id": "EURO-STYLE-2030",  "yield_pct": 3.40},
+    {"bond_id": "ZERO-2028",        "clean_price": 89.20},
+    {"bond_id": "STUB-2032",        "yield_pct": 7.05},
+    {"bond_id": "MONTHLY-2027",     "yield_pct": 7.40},
+    {"bond_id": "EXCPN-2030",       "clean_price": 101.30},
+    {"bond_id": "ISDA-2033",        "yield_pct": 6.70},
+    {"bond_id": "PREMIUM-RED-2029", "clean_price": 104.00},
+    {"bond_id": "NEARMAT-2027",     "clean_price": 100.05},
+    {"bond_id": "BROKEN-TERMSHEET", "clean_price": 100.00},
+    {"bond_id": "GHOST-BOND",       "clean_price": 100.00},
+    {"bond_id": "GOV-IN-2034",      "clean_price": 0.0}
+  ],
+  "auctions": [
+    {
+      "bond_id": "GOV-IN-2036",
+      "issue_size": 10000,
+      "bids": [
+        {"bidder": "BANK-A",  "price": 100.95, "quantity": 800},
+        {"bidder": "BANK-B",  "price": 100.90, "quantity": 1200},
+        {"bidder": "PF-1",    "price": 100.85, "quantity": 1500},
+        {"bidder": "INS-1",   "price": 100.80, "quantity": 2000},
+        {"bidder": "MF-1",    "price": 100.75, "quantity": 2200},
+        {"bidder": "BANK-C",  "price": 100.70, "quantity": 2600},
+        {"bidder": "PD-1",    "price": 100.70, "quantity": 1400},
+        {"bidder": "FPI-1",   "price": 100.65, "quantity": 3100},
+        {"bidder": "MF-2",    "price": 100.60, "quantity": 3600},
+        {"bidder": "PD-2",    "price": 100.50, "quantity": 4500}
+      ]
+    }
+  ]
+}
