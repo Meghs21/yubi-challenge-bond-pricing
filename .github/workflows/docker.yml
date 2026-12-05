@@ -1,0 +1,20 @@
+name: docker-build-and-run
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image (pinned base + pinned dependency closure)
+        run: docker build -t yubi-bond-pricer .
+
+      # Same command an evaluator runs. Hard 180 s ceiling = the challenge's 3-minute rule.
+      - name: Run tests + sample + adversarial + benchmark (must finish in < 3 min)
+        run: timeout 180 docker run --rm yubi-bond-pricer
